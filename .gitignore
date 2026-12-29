@@ -1,0 +1,5 @@
+.build/
+*.app/
+.DS_Store
+# Local checkout of scrcpy, for reference only
+/scrcpy/
