@@ -11,6 +11,15 @@ final class TitleBar: NSWindow {
     private var grab: NSPoint?
     private let display = NSButton(image: NSImage(), target: nil, action: #selector(AppDelegate.toggleDisplay))
 
+    private let keys = NSButton(image: NSImage(), target: nil, action: #selector(AppDelegate.toggleKeyShortcuts))
+
+    func showKeyShortcuts(_ on: Bool) {
+        let label = on ? "Turn off the keyboard shortcuts (⌘K)" : "Turn on the keyboard shortcuts (⌘K)"
+        keys.image = NSImage(systemSymbolName: on ? "keyboard.fill" : "keyboard", accessibilityDescription: label)
+        keys.alphaValue = on ? 1 : 0.4
+        keys.toolTip = label
+    }
+
     /// Whether the user turned off the screen of the phone from here; nil without any phone
     var displayOff: Bool? {
         didSet {
@@ -60,8 +69,10 @@ final class TitleBar: NSWindow {
         settings.isBordered = false
         settings.toolTip = "Settings"
         display.isBordered = false
+        keys.isBordered = false
+        showKeyShortcuts(KeyShortcuts<NSEvent>.enabled)
         defer { displayOff = nil } // in a defer, to also set the icon
-        for view in [close, minimize, title, display, settings] {
+        for view in [close, minimize, title, keys, display, settings] {
             view.translatesAutoresizingMaskIntoConstraints = false
             bar.addSubview(view)
             view.centerYAnchor.constraint(equalTo: bar.centerYAnchor).isActive = true
@@ -71,7 +82,8 @@ final class TitleBar: NSWindow {
             minimize.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 6),
             settings.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
             display.trailingAnchor.constraint(equalTo: settings.leadingAnchor, constant: -10),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: display.leadingAnchor, constant: -8),
+            keys.trailingAnchor.constraint(equalTo: display.leadingAnchor, constant: -10),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: keys.leadingAnchor, constant: -8),
             title.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
             title.leadingAnchor.constraint(greaterThanOrEqualTo: minimize.trailingAnchor, constant: 8),
         ])
@@ -91,9 +103,15 @@ final class TitleBar: NSWindow {
         orderOut(nil)
     }
 
-    private func hideSoon() {
+    /// For a change made without the pointer
+    func showForAWhile() {
+        show()
+        hideSoon(after: 1.5)
+    }
+
+    private func hideSoon(after delay: Double = 0.6) {
         // Leave the time to go from the phone to the bar
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [self] in
             let phone = phoneWindow.frame
             let edge = NSRect(x: phone.minX, y: phone.maxY - Self.height, width: phone.width, height: Self.height)
             let near = frame.union(edge).contains(NSEvent.mouseLocation)

@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import CoreMedia
 
 func selfTest() {
     precondition(PacketHeader([0x80, 0, 0, 0, 0, 0, 4, 0xc4, 0, 0, 0xa, 0x98]) == .session(width: 1220, height: 2712))
@@ -7,12 +8,32 @@ func selfTest() {
     precondition(PacketHeader([0, 0, 0, 0, 0, 0, 0, 9, 0xff, 0, 0, 0]) == nil)
     precondition(PacketHeader([0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9]) == nil)
 
-    let units = H264Converter.nalUnits([0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 0, 0, 3, 1])
+    let units = VideoConverter.nalUnits([0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 1, 0x65, 0, 0, 3, 1])
     precondition(units.map(Array.init) == [[0x67, 1], [0x68, 2], [0x65, 0, 0, 3, 1]])
-    precondition(H264Converter.nalUnits([]).isEmpty)
-    precondition(H264Converter.nalUnits([0, 0, 1]).isEmpty)
-    var converter = H264Converter()
+    precondition(VideoConverter.nalUnits([]).isEmpty)
+    precondition(VideoConverter.nalUnits([0, 0, 1]).isEmpty)
+    var converter = VideoConverter(.h264)
     precondition(converter.sampleBuffer(from: [0, 0, 1, 0x65, 1], showAt: { .zero }) == nil, "no picture before the configuration")
+
+    // The start of a real H.265 stream, then a picture
+    var hevc = VideoConverter(.h265)
+    let configuration: [[UInt8]] = [
+        [64, 1, 12, 1, 255, 255, 1, 96, 0, 0, 3, 0, 176, 0, 0, 3, 0, 0, 3, 0, 123, 172, 9],
+        [66, 1, 1, 1, 96, 0, 0, 3, 0, 176, 0, 0, 3, 0, 0, 3, 0, 123, 160, 6, 194, 0, 120, 29, 121, 107, 185, 50, 75, 169, 168, 40, 48, 40, 23, 104, 80, 148],
+        [68, 1, 192, 227, 15, 3, 176, 132],
+    ]
+    precondition(hevc.sampleBuffer(from: configuration.flatMap { [0, 0, 0, 1] + $0 }, showAt: { .zero }) == nil)
+    let picture = hevc.sampleBuffer(from: [0, 0, 0, 1, 38, 1, 5], showAt: { .zero })!
+    let shape = CMVideoFormatDescriptionGetDimensions(picture.formatDescription!)
+    precondition(shape.width == 862 && shape.height == 1920 && CMSampleBufferGetTotalSampleSize(picture) == 7)
+
+    func media(_ type: String, _ hardware: Int) -> String {
+        "Media type '\(type)':\n  Encoder \"c2.hevc.encoder\" supports\n      hw-accelerated: \(hardware) ]\n"
+    }
+    precondition(VideoCodec.best(media: media("video/avc", 1) + media("video/hevc", 0) + media("video/hevc", 1)) == .h265)
+    precondition(VideoCodec.best(media: media("video/hevc", 0) + media("video/avc", 1)) == .h264, "only in software")
+    precondition(VideoCodec.best(media: "Media type 'video/hevc':\n  Decoder \"a\" supports\n hw-accelerated: 1") == .h264)
+    precondition(VideoCodec.best(media: "") == .h264)
 
     // Frames captured every 16 ms and delivered in a group are shown every 16 ms
     var pacer = Pacer()
@@ -31,6 +52,8 @@ func selfTest() {
     precondition(Flick.Shortcut.allCases.allSatisfy { FingertipLayer.image($0)?.size.width == 56 }, "icons")
     precondition(FullScreenButton.image(exit: true) != nil && FullScreenButton.image(exit: false) != nil, "full screen icons")
 
+    testKeys()
+
     var clocks = ClockSync()
     precondition(clocks.offset == nil)
     clocks.add(sent: 10, received: 10.1, remote: 500)
@@ -45,6 +68,8 @@ func selfTest() {
     let size = VideoSize(width: 1080, height: 1920)
     check(.key(.up, code: 66, meta: 0x41), [0, 1, 0, 0, 0, 0x42, 0, 0, 0, 0, 0, 0, 0, 0x41])
     check(.expandNotifications, [5])
+    let keyboard = ControlMessage.plugKeyboard(name: "Paranza").bytes
+    precondition(keyboard.starts(with: [12, 0, 1, 0, 0, 0, 1, 7] + Array("Paranza".utf8) + [0, 63, 5, 1, 9, 6]) && keyboard.count == 80)
     check(.displayPower(on: true), [10, 1])
     check(.displayPower(on: false), [10, 0])
     check(.text("hi"), [1, 0, 0, 0, 2, 0x68, 0x69])
@@ -56,7 +81,19 @@ func selfTest() {
         3, 0, 0, 1, 4, 0, 0, 4, 2, 4, 0x38, 7, 0x80, 0x7f, 0xff, 0x80, 0, 0, 0, 0, 0,
     ])
     check(.backOrScreenOn(.up), [4, 1])
+    check(.copy(cut: false), [8, 1])
+    var incoming: [UInt8] = [1, 0, 0, 0, 0, 0, 0, 0, 9, 2, 0, 1, 0, 1, 7, 0, 0, 0, 0, 3, 0x61, 0xc3, 0xa8, 0, 0, 0, 0, 5, 0x61]
+    func receive(_ count: Int) -> [UInt8]? {
+        guard incoming.count >= count else { return nil }
+        defer { incoming.removeFirst(count) }
+        return Array(incoming.prefix(count))
+    }
+    precondition(nextCopiedText(receive) == "aè", "after a paste and the lights of the keyboard")
+    precondition(nextCopiedText(receive) == nil, "disconnected in the middle")
 
+    let devices = "List of devices attached\na\toffline\nb\tdevice\nc\tdevice"
+    precondition(Adb.choose(from: devices, last: nil) == "b" && Adb.choose(from: devices, last: "c") == "c")
+    precondition(Adb.choose(from: devices, last: "a") == "b" && Adb.choose(from: "a\toffline", last: "a") == nil)
     precondition(Phone.isAwake(log: "0\n1\n0\n") == false && Phone.isAwake(log: "0\n1\n") == true)
     precondition(Phone.isAwake(log: "--------- beginning of events\n") == nil)
     precondition(Phone.isAwake(log: "false\n") == false && Phone.isAwake(log: "false\n0\n1\n") == true)
@@ -81,6 +118,25 @@ func selfTest() {
     precondition(windowFrame(for: portrait, current: turned, in: screen).size == first.size, "and back")
     precondition(screen.contains(windowFrame(for: landscape, current: moved, in: screen)), "never turned out of the screen")
 
+    let phone = NSRect(x: 100, y: 100, width: 300, height: 600)
+    for shown in [0, SideBar.wide] {
+        let left = sideBarFrame(.left, phone: phone, shown: shown, pointer: NSPoint(x: 100, y: 400))
+        let right = sideBarFrame(.right, phone: phone, shown: shown, pointer: NSPoint(x: 100, y: 400))
+        let bottom = sideBarFrame(.bottom, phone: phone, shown: shown, pointer: NSPoint(x: 250, y: 50))
+        precondition(left.minX == phone.minX - shown && right.maxX == phone.maxX + shown, "shows outside the phone")
+        precondition(bottom.minY == phone.minY - shown, "and below it")
+    }
+    precondition(sideBarFrame(.left, phone: phone, shown: 0, pointer: NSPoint(x: 150, y: 10)).midY == phone.minY + SideBar.length / 2, "follows the pointer on Y, kept on the phone")
+    precondition(sideBarFrame(.bottom, phone: phone, shown: 0, pointer: NSPoint(x: 250, y: 50)).midX == 250, "follows the pointer on X")
+    func shown(_ edge: SideEdge, _ x: Double, _ y: Double) -> Double { sideBarShown(edge, phone: phone, pointer: NSPoint(x: x, y: y)) }
+    for edge in [SideEdge.left, .right, .bottom] { precondition(shown(edge, 250, 400) == 0, "hidden from the center") }
+    precondition(shown(.left, 130, 400) == SideBar.wide / 2 && shown(.bottom, 250, 130) == SideBar.wide / 2, "linear inside")
+    for out in [0, 20, SideBar.wide] {
+        precondition(shown(.left, 100 - out, 400) == SideBar.wide && shown(.right, 400 + out, 400) == SideBar.wide, "stays under the pointer")
+        precondition(shown(.bottom, 250, 100 - out) == SideBar.wide, "at the bottom too")
+    }
+    precondition(shown(.left, -20, 400) == 0 && shown(.left, 100, 20) == 0, "hidden when far outside, or past its end")
+
     func shortcut(_ dx: Double, _ dy: Double, events: Int, pause: Double = 0.008) -> Flick.Shortcut? {
         var flick = Flick(start: 0)
         for i in 0..<events { flick.add(CGVector(dx: dx, dy: dy), at: Double(i) * 0.008) }
@@ -98,6 +154,24 @@ func selfTest() {
     precondition(shortcut(-40, 0, events: 12, pause: 0.2) == nil, "stopped before lifting")
     precondition(shortcut(-60, 0, events: 1) == nil, "a single event")
     precondition(shortcut(-48, 0, events: 3) == nil && shortcut(-60, 0, events: 3) == .back, "fast but short")
+
+    var far = Flick(start: 0)
+    func scrolled(_ dx: Double, _ dy: Double, steps: Int) -> Double {
+        (0..<steps).reduce(0) { sum, step in
+            let delta = CGVector(dx: dx / Double(steps), dy: dy / Double(steps))
+            far.add(delta, at: Double(step))
+            return sum + far.stretched(delta).dy
+        }
+    }
+    let (near, farther) = (scrolled(0, -100, steps: 50), scrolled(0, -100, steps: 2))
+    precondition(near < -100 && farther < 1.3 * near, "the farther, the more it scrolls")
+    for way in [1.0, -1.0] {
+        precondition(scrolled(0, 15 * way, steps: 5) == 0 && scrolled(0, -15 * way, steps: 3) == 0, "a recoil")
+        let back = scrolled(0, 220 * way, steps: 7)
+        precondition(abs(near + farther + back * way) < 0.001, "after the recoil, back to the same point")
+    }
+    far = Flick(start: 0)
+    precondition(abs(scrolled(300, 200, steps: 10) - 200) < 0.001, "sideways stays as it is")
 
     var rest = Flick(start: 0)
     precondition(rest.onlyRested(until: 0.2) && !rest.onlyRested(until: 0.8), "a rest is no tap, a hold is a long press")
@@ -171,4 +245,63 @@ private func testSwipe() {
     let turned = VideoSize(width: 2000, height: 1000)
     let last = run(500, 1500, times(10, 0, 5), end: turned).last!
     precondition(last.size == turned && last.y == 999, "lifted on the screen as it is now")
+}
+
+private func testKeys() {
+    precondition(!SoftKeyboard.isOpen("mInputShown=false") && SoftKeyboard.isOpen("mInputShown=true") && SoftKeyboard.isOpen("unknown"))
+    let keys = KeyShortcuts<String>()
+    var (log, asked, open) = ("", 0, false)
+    var late: ((Bool) -> Void)?
+    keys.isKeyboardOpen = {
+        asked += 1
+        $0(open)
+    }
+    keys.type = { log += $0 }
+    keys.trigger = { log += "<\($0)>" }
+    func press(_ text: String, at time: Double, repeated: Bool = false) {
+        for character in text.map(String.init) {
+            let shortcut = KeyShortcuts<String>.shortcut(for: character)
+            keys.press(.init(event: character, shortcut: shortcut, writes: character != "\n", repeated: repeated, time: time))
+        }
+    }
+    press(" ", at: 0)
+    press("   ", at: 0.1, repeated: true)
+    press("n", at: 5)
+    precondition(log == "<home><notifications>", "keyboard closed, once for each press")
+    (log, asked, open) = ("", 0, true)
+    press("no rn", at: 10)
+    precondition(log == "no rn" && asked == 1, "writing")
+    open = false
+    keys.touched()
+    press(" ", at: 10.5)
+    press("a\n ", at: 20)
+    precondition(log == "no rn<home>a\n<home>", "a touch or Return may close the keyboard")
+    log = ""
+    keys.isKeyboardOpen = { late = $0 }
+    press("rx y", at: 30)
+    precondition(log == "", "the next keys wait")
+    late!(true)
+    precondition(log == "rx y", "in order")
+
+    // Through a real window, as AppKit may keep the keys with Cmd for itself
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 200), styleMask: .titled, backing: .buffered, defer: true)
+    window.isReleasedWhenClosed = false
+    let view = PhoneView(frame: window.frame)
+    window.contentView = view
+    window.makeFirstResponder(view)
+    func meta(_ character: String, _ keyCode: UInt16, _ flags: NSEvent.ModifierFlags) -> (code: UInt32, meta: UInt32)? {
+        var sent: (UInt32, UInt32)?
+        view.send = { if case let .key(.down, code, meta) = $0 { sent = (code, meta) } }
+        window.sendEvent(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode)!)
+        return sent
+    }
+    precondition(meta("a", 0, .command)! == (29, 0x3000), "Cmd+A is Ctrl+A")
+    precondition(meta("a", 0, .control)! == (29, 0x3000), "Ctrl+A still works")
+    precondition(meta("Z", 6, [.command, .shift])! == (54, 0x3041), "redo")
+    precondition(meta("a", 0, []) == nil, "just a letter")
+    precondition(meta("\r", 36, .command)! == (66, 0x3000), "Cmd+Return is Ctrl+Enter")
+    precondition(meta("", 123, .command)! == (21, 0x12), "to the start of the line")
+    precondition(meta("", 123, [.option, .shift])! == (21, 0x3041), "select a word")
 }

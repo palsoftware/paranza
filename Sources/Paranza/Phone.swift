@@ -13,7 +13,9 @@ final class Phone {
     private static let serverPath = "/data/local/tmp/scrcpy-server.jar"
 
     let name: String
-    private let serial: String
+    let codec: VideoCodec
+    private var firstHeader: PacketHeader? // already read, to know that the video starts
+    let serial: String
     private let socket: Int32
     private let controlSocket: Int32
     // Never block the main thread on the network
@@ -23,13 +25,26 @@ final class Phone {
     private let alive = Pipe() // closed by macOS even if the app crashes
     private let beats = DispatchQueue(label: "beats")
     private var beat: DispatchSourceTimer?
+    private let echo = Pipe()
+    private var echoTimer: DispatchSourceTimer? // like beat, only on the queue "beats"
+    private var missedEchoes = 0
+    private(set) var softKeyboard: SoftKeyboard?
     private var screenOn = false // only once Android has told so
 
     /// Blocking, must not be called from the main thread
-    init(serverFile: URL) throws {
+    /// last: the phone to find again, after a lost connection
+    static func connect(serverFile: URL, last: String? = nil) throws -> Phone {
         try Adb.start()
-        let serial = try Adb.findDevice()
+        let serial = try Adb.findDevice(last: last)
+        let media = (try? Adb.run("-s", serial, "shell", "dumpsys", "media.player")) ?? ""
+        // The encoder may be there and not work
+        if VideoCodec.best(media: media) == .h265, let phone = try? Phone(serial, .h265, serverFile) { return phone }
+        return try Phone(serial, .h264, serverFile)
+    }
+
+    private init(_ serial: String, _ codec: VideoCodec, _ serverFile: URL) throws {
         self.serial = serial
+        self.codec = codec
         try Adb.run("-s", serial, "push", serverFile.path, Self.serverPath)
 
         let id = String(format: "%08x", UInt32.random(in: 0...0x7fff_ffff))
@@ -40,11 +55,12 @@ final class Phone {
         let server = try Adb.launch(
             "-s", serial, "shell", "CLASSPATH=\(Self.serverPath)", "app_process", "/",
             "com.genymobile.scrcpy.Server", Self.serverVersion, "scid=\(id)", "log_level=info",
-            "tunnel_forward=true", "audio=false", "clipboard_autosync=false",
+            "tunnel_forward=true", "audio=false",
             "power_on=false", // waking the phone is up to the user
-            // At 120 fps and full size the encoder of the phone falls behind, and everything lags
-            // by 100 ms when the whole screen moves. This size is about the pixels of a window on a Mac
-            "max_fps=60", "max_size=1920")
+            // No max_fps: on a 120 Hz screen a limit of 60 drops frames unevenly, and the animations stutter.
+            // At 120 fps the encoder of the phone takes 60-90 ms more when the whole screen moves, which
+            // the buffer hides; the full size would be worse. This one is about a window on a Mac
+            "max_size=1920", "video_codec=\(codec)", "video_bit_rate=\(codec.bitRate)")
         self.server = server
         var opened: [Int32] = []
         var ready = false
@@ -66,10 +82,15 @@ final class Phone {
         _ = fcntl(alive.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
 
         // Fixed-size field, padded with zeros
-        guard let model = Self.read(socket, 64), let codec = Self.read(socket, 4) else {
+        guard let model = Self.read(socket, 64), let answer = Self.read(socket, 4) else {
             throw PhoneError("The phone closed the connection.")
         }
-        guard codec == Array("h264".utf8) else { throw PhoneError("The phone cannot stream its screen.") }
+        // The first header comes once the encoder has started
+        guard answer == Array(codec.rawValue.utf8),
+            let header = Self.read(socket, PacketHeader.length).flatMap(PacketHeader.init)
+        else { throw PhoneError("The phone cannot stream its screen.") }
+        firstHeader = header
+        Self.setTimeout(socket, seconds: 0) // from now on, a still screen sends nothing
         let deviceName = try? Adb.run("-s", serial, "shell", "settings", "get", "global", "device_name")
         if let deviceName, !deviceName.isEmpty, deviceName != "null" {
             name = deviceName
@@ -80,7 +101,11 @@ final class Phone {
     }
 
     func readHeader() -> PacketHeader? {
-        Self.read(socket, PacketHeader.length).flatMap(PacketHeader.init)
+        if let header = firstHeader {
+            firstHeader = nil
+            return header
+        }
+        return Self.read(socket, PacketHeader.length).flatMap(PacketHeader.init)
     }
 
     func read(_ count: Int) -> [UInt8]? { Self.read(socket, count) }
@@ -103,13 +128,55 @@ final class Phone {
         Darwin.close(controlSocket)
     }
 
+    /// Every text copied on the phone, as soon as it is
+    func watchClipboard(_ onCopy: @escaping (String) -> Void) {
+        Thread.detachNewThread { [self] in
+            while let text = nextCopiedText({ Self.read(controlSocket, $0) }) {
+                DispatchQueue.main.async { onCopy(text) }
+            }
+        }
+    }
+
+    /// When the phone leaves the Wi-Fi, nobody tells: the picture just stays still. So ask a shell to
+    /// repeat a byte every 5 seconds, and give up after two without an answer.
+    func watchConnection() {
+        _ = fcntl(echo.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        let answers = Pipe()
+        answers.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            if handle.availableData.isEmpty { handle.readabilityHandler = nil }
+            self?.beats.async { self?.missedEchoes = 0 }
+        }
+        guard (try? Adb.launch("-s", serial, "shell", "cat", input: echo, output: answers)) != nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: beats)
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            if missedEchoes == 2 {
+                echoTimer?.cancel()
+                _ = try? Adb.run("disconnect", serial) // adb still believes in it
+                shutdown(socket, SHUT_RDWR) // the video reader reports the disconnection
+            } else if (try? echo.fileHandleForWriting.write(contentsOf: [10])) != nil {
+                missedEchoes += 1
+            } // else the shell has ended: the connection too, or there is nothing left to ask
+        }
+        timer.resume()
+        beats.async { self.echoTimer = timer }
+    }
+
+    func watchKeyboard() { softKeyboard = try? SoftKeyboard(serial: serial) }
+
     /// Unblocks the reader; the server stops by itself once disconnected
     func stop() {
+        softKeyboard = nil
         shutdown(socket, SHUT_RDWR)
         shutdown(controlSocket, SHUT_RDWR)
         server.terminate()
         keepAwake(false)
-        beats.async { [alive] in try? alive.fileHandleForWriting.close() } // ends the screen log on the phone too
+        beats.async { [self] in
+            echoTimer?.cancel()
+            try? echo.fileHandleForWriting.close()
+            try? alive.fileHandleForWriting.close() // ends the screen log on the phone too
+        }
     }
 
     /// The Wi-Fi of the phone dozes after a few idle milliseconds, then the first touch waits up to
@@ -157,10 +224,40 @@ final class Phone {
         }
         // The past events come first, and the last one is the current state. After a long sleep
         // there may be none left, so ask for the state too.
-        // adb does not notice a crash of the app, but its input ends: then "cat" returns
+        // adb does not notice a crash of the app, but its input ends: then "cat" returns. When the
+        // connection drops, adb also sends a hangup, which must not stop what comes after.
         screenLog = try? Adb.launch(
-            "-s", serial, "shell", "dumpsys deviceidle get screen; logcat -b events -v raw -s screen_toggled & cat >/dev/null; kill $!",
+            "-s", serial, "shell",
+            """
+            trap '' HUP
+            dumpsys deviceidle get screen; logcat -b events -v raw -s screen_toggled & log=$!
+            \(Self.hideKeyboard)
+            cat >/dev/null; kill $log
+            \(Self.restoreKeyboard)
+            """,
             input: alive, output: pipe)
+    }
+
+    /// Android may show its keyboard even with a physical one: turn this option off, only while
+    /// connected. The file remembers that it was on, even if the phone restarts: then the end of the
+    /// next connection restores it. It names its shell, as one of a lost connection may end late.
+    private static let hideKeyboard = """
+        file=/data/local/tmp/paranza-show-ime; option="secure show_ime_with_hard_keyboard"
+        if [ -w /dev/uhid ] && { [ -e $file ] || [ "$(settings get $option)" = 1 ]; }; then
+            echo $$ >$file && settings put $option 0
+        fi
+        """
+    private static let restoreKeyboard = """
+        [ "$(cat $file 2>/dev/null)" = $$ ] && settings put $option 1 && rm $file
+        """
+
+    /// The user has a real keyboard, so the one of Android can stay away. Some phones do not allow
+    /// it, and the server would end: then nothing changes.
+    /// Gboard remembers forever, by name, the keyboards for which its button has opened the one on
+    /// the screen: with a new name each time, it stays away again from the next connection.
+    func plugKeyboard() {
+        guard (try? Adb.run("-s", serial, "shell", "test", "-w", "/dev/uhid")) != nil else { return }
+        send(.plugKeyboard(name: String(format: "Paranza %04x", UInt16.random(in: 0...0xffff))))
     }
 
     /// The test app of this project
@@ -210,14 +307,21 @@ final class Phone {
     private static func connectToServer(port: UInt16, server: Process) throws -> Int32 {
         // adb accepts the connection even if the server is not listening yet: only
         // the "dummy byte" sent by the server proves that it is connected
-        for _ in 0..<100 where server.isRunning {
+        let end = Date() + 10
+        while server.isRunning, Date() < end {
             if let fd = connect(port: port) {
+                setTimeout(fd, seconds: 10) // the connection may freeze right now
                 if read(fd, 1) != nil { return fd }
                 Darwin.close(fd)
             }
             usleep(100_000)
         }
         throw PhoneError("The scrcpy server did not start on the phone.")
+    }
+
+    private static func setTimeout(_ fd: Int32, seconds: Int) {
+        var time = timeval(tv_sec: seconds, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &time, socklen_t(MemoryLayout<timeval>.size))
     }
 
     private static func read(_ fd: Int32, _ count: Int) -> [UInt8]? {
@@ -248,15 +352,23 @@ enum Adb {
     }
 
     /// shortcut: takes the first phone, add a picker to support several phones
-    static func findDevice() throws -> String {
+    /// last: the one to prefer and, over Wi-Fi, to call by name: adb alone may not look for it again
+    static func findDevice(last: String? = nil) throws -> String {
         for attempt in 0..<10 {
             if attempt > 0 { sleep(1) }
-            for line in try run("devices").split(separator: "\n") {
-                let fields = line.split(separator: "\t")
-                if fields.count == 2, fields[1] == "device" { return String(fields[0]) }
+            if let device = choose(from: try run("devices"), last: last) { return device }
+            if let last, last.contains(":") || last.contains("._adb") {
+                _ = try? run("disconnect", last) // it may be there, but offline
+                _ = try? run("connect", last)
             }
         }
         throw PhoneError("No phone found. Unlock it, turn on Wireless debugging, and check that it is on the same Wi-Fi network as this Mac.")
+    }
+
+    static func choose(from list: String, last: String?) -> String? {
+        let lines = list.split(separator: "\n").filter { $0.hasSuffix("\tdevice") }
+        let ready = lines.map { String($0.prefix { $0 != "\t" }) }
+        return ready.first { $0 == last } ?? ready.first
     }
 
     @discardableResult
@@ -266,6 +378,8 @@ enum Adb {
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
+        // On a frozen connection it would never end
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if process.isRunning { process.terminate() } }
         let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         process.waitUntilExit()

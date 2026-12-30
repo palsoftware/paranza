@@ -8,7 +8,7 @@ struct Swipe {
     private var x: Double
     private var y: Double
     private var finger: ControlMessage.Finger
-    private var held = false // a long press: the finger may be carrying something
+    private(set) var held = false // a long press: the finger may be carrying something
     private var gap = 0.0 // still to move before touching again; meanwhile no finger is down
     private(set) var travelled = CGVector.zero // by the fingers of the user, in points, without any edge
 

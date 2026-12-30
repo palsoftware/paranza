@@ -19,6 +19,10 @@ struct Flick {
     let start: TimeInterval
     private var samples: [(time: TimeInterval, delta: CGVector)] = []
     private var total = CGVector.zero
+    private static let recoil = 20.0 // points
+    private var followed = 0.0 // up and down, without the recoils
+    private var progress = 0.0 // since the last change of direction, with its sign
+    private var withheld = 0.0 // against that direction, not followed yet
 
     var length: Double { hypot(total.dx, total.dy) }
 
@@ -38,6 +42,44 @@ struct Flick {
         let duration = max(end - first.time, Self.window / 2)
         return CGVector(
             dx: recent.reduce(0) { $0 + $1.delta.dx } / duration, dy: recent.reduce(0) { $0 + $1.delta.dy } / duration)
+    }
+
+    /// The phone is tall and the trackpad is not: up and down, the farther the fingers are from where
+    /// they started, the more each movement counts, at any speed. Exact at the start, then it grows
+    /// as 1 + log(1 + distance / 100). This is its sum, so that going back returns to the same point.
+    static func reach(_ distance: Double) -> Double {
+        let far = abs(distance)
+        return copysign((far + 100) * log(1 + far / 100), distance)
+    }
+
+    /// Fingers leaving the trackpad often slip back a little: up and down, a short movement against
+    /// the gesture counts for nothing. A longer one goes on from there, without any jump.
+    private mutating func withoutRecoil(_ dy: Double) -> Double {
+        if dy * progress < 0 {
+            withheld += abs(dy)
+            let excess = withheld - min(Self.recoil, abs(progress)) // the first movements are no direction yet
+            guard excess > 0 else { return 0 }
+            withheld = 0
+            progress = copysign(excess, dy)
+            return progress
+        }
+        // What slipped back comes first
+        let forward = copysign(max(abs(dy) - withheld, 0), dy)
+        withheld = max(withheld - abs(dy), 0)
+        progress += forward
+        return forward
+    }
+
+    /// The movement just added, as it must arrive on the phone
+    mutating func stretched(_ delta: CGVector) -> CGVector {
+        // Sideways, a page follows the fingers: their small movements up and down must stay small
+        guard abs(total.dy) > abs(total.dx) else {
+            followed += delta.dy
+            return delta
+        }
+        let before = followed
+        followed += withoutRecoil(delta.dy)
+        return CGVector(dx: delta.dx, dy: Self.reach(followed) - Self.reach(before))
     }
 
     /// The fingers rested for a moment, without moving: this must not be a tap on the phone.

@@ -125,14 +125,14 @@ final class FingertipLayer: CALayer {
         add(noBorder, forKey: "flash")
     }
 
-    static func image(_ shortcut: Flick.Shortcut) -> NSImage? {
+    static func image(_ shortcut: Flick.Shortcut, color: String = "black") -> NSImage? {
         let path = switch shortcut {
         case .back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"
         case .home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"
         case .notifications: "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"
         case .recents: "M7 19h10V4H7v15zm-5-2h4V6H2v11zM18 6v11h4V6h-4z"
         }
-        return materialIcon(path, size: 56)
+        return materialIcon(path, size: 56, color: color)
     }
 
     /// The system can only hide the cursor everywhere, so this one has nothing to see

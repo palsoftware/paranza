@@ -55,10 +55,13 @@ final class PhoneView: NSView, NSTextInputClient {
     private var ignoreUntil: TimeInterval = 0 // what remains of a gesture already recognized
     private var swipe: Swipe?
     private var flick = Flick(start: 0)
+    let keys = KeyShortcuts<NSEvent>()
     private var markedText = "" // dead key or input method in progress
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        keys.type = { [unowned self] in type($0) }
+        keys.trigger = { [unowned self] in replaceTouch(with: $0) }
         layer = videoLayer // set before wantsLayer: the view hosts this layer
         wantsLayer = true
         videoLayer.backgroundColor = .black
@@ -204,6 +207,7 @@ final class PhoneView: NSView, NSTextInputClient {
         touching = true
         mouseStart = point
         moveFingertip()
+        keys.touched()
         send(.touch(.down, point, size))
         touched(event.timestamp)
     }
@@ -224,6 +228,7 @@ final class PhoneView: NSView, NSTextInputClient {
 
     override func rightMouseDown(with event: NSEvent) {
         cancelSwipe() // this click is made with two fingers
+        keys.touched()
         send(.backOrScreenOn(.down))
     }
     override func rightMouseUp(with event: NSEvent) { send(.backOrScreenOn(.up)) }
@@ -253,7 +258,8 @@ final class PhoneView: NSView, NSTextInputClient {
         }
         let delta = CGVector(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY)
         flick.add(delta, at: event.timestamp)
-        moveSwipe(by: delta, at: event.timestamp)
+        // The shortcuts measure the real gesture instead, and what is carried must stay under the finger
+        moveSwipe(by: swipe?.held == true ? delta : flick.stretched(delta), at: event.timestamp)
         if event.phase.contains(.ended), swipe != nil {
             let shortcut = flick.shortcut(at: event.timestamp)
             let velocity = flick.velocity(at: event.timestamp)
@@ -270,6 +276,7 @@ final class PhoneView: NSView, NSTextInputClient {
         guard !touching, !asleep, event.timestamp >= ignoreUntil, let (start, size, inside) = locate(event), inside else { return }
         swipe = Swipe(start: start, size: size, at: event.timestamp)
         moveFingertip()
+        keys.touched()
         send(.touch(.down, start, size, finger: .trackpadA))
         touched(event.timestamp)
     }
@@ -340,6 +347,7 @@ final class PhoneView: NSView, NSTextInputClient {
     }
 
     private func replaceTouch(with shortcut: Flick.Shortcut) {
+        keys.touched()
         fingertip.flash(shortcut)
         switch shortcut {
         case .back: replaceTouch(with: [.backOrScreenOn(.down), .backOrScreenOn(.up)])
@@ -392,9 +400,23 @@ final class PhoneView: NSView, NSTextInputClient {
     ]
 
     override func keyDown(with event: NSEvent) {
+        let plain = event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift])
+        if event.keyCode == 53, plain, markedText.isEmpty, window?.styleMask.contains(.fullScreen) == true { // Escape
+            if !event.isARepeat { toggleFullScreen() }
+            return
+        }
         if asleep { return wakeUp() } // never type on a screen that nobody sees
+        keys.press(.init(
+            event: event,
+            shortcut: KeyShortcuts<NSEvent>.enabled && plain && markedText.isEmpty
+                ? KeyShortcuts<NSEvent>.shortcut(for: event.charactersIgnoringModifiers) : nil,
+            writes: androidKey(for: event) == nil || event.keyCode == 51, // Backspace
+            repeated: event.isARepeat, time: ProcessInfo.processInfo.systemUptime))
+    }
+
+    private func type(_ event: NSEvent) {
         if markedText.isEmpty, let code = androidKey(for: event) {
-            let meta = Self.meta(event.modifierFlags)
+            let meta = Self.meta(event)
             send(.key(.down, code: code, meta: meta))
             send(.key(.up, code: code, meta: meta))
         } else {
@@ -405,22 +427,30 @@ final class PhoneView: NSView, NSTextInputClient {
 
     private func androidKey(for event: NSEvent) -> UInt32? {
         if let code = Self.keys[event.keyCode] { return code }
-        // Ctrl+letter is a shortcut on the phone (Ctrl+a, Ctrl+c...)
-        guard event.modifierFlags.contains(.control),
+        // Cmd+letter on the Mac is Ctrl+letter on the phone (select all, undo...)
+        guard !event.modifierFlags.isDisjoint(with: [.command, .control]),
               let letter = event.charactersIgnoringModifiers?.lowercased().utf8.first,
               UInt8(ascii: "a")...UInt8(ascii: "z") ~= letter
         else { return nil }
         return 29 + UInt32(letter - UInt8(ascii: "a"))
     }
 
-    private static func meta(_ flags: NSEvent.ModifierFlags) -> UInt32 {
-        (flags.contains(.shift) ? 0x41 : 0) | (flags.contains(.option) ? 0x12 : 0)
-            | (flags.contains(.control) ? 0x3000 : 0)
+    /// Cmd is the Ctrl of Android. But to move and delete in a text, the Mac uses Option for a word
+    /// and Cmd for a line, and Android uses Ctrl for a word and Alt for a line.
+    private static func meta(_ event: NSEvent) -> UInt32 {
+        let flags = event.modifierFlags
+        let edits = [51, 117, 123, 124, 125, 126].contains(event.keyCode) // Backspace, Delete, arrows
+        let ctrl = flags.contains(.control) || flags.contains(edits ? .option : .command)
+        let alt = flags.contains(edits ? .command : .option)
+        return (flags.contains(.shift) ? 0x41 : 0) | (alt ? 0x12 : 0) | (ctrl ? 0x3000 : 0)
     }
 
     private func type(_ text: String) {
         ControlMessage.typing(text).forEach(send)
     }
+
+    @objc func copy(_ sender: Any?) { asleep ? wakeUp() : send(.copy(cut: false)) }
+    @objc func cut(_ sender: Any?) { asleep ? wakeUp() : send(.copy(cut: true)) }
 
     @objc func paste(_ sender: Any?) {
         if asleep { return wakeUp() }

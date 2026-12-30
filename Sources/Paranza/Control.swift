@@ -26,8 +26,13 @@ enum ControlMessage {
     case expandNotifications
     /// Only the light of the screen: Android keeps running, and the video too
     case displayPower(on: Bool)
+    /// The phone sees a physical keyboard until the server ends. It never types: the text goes with
+    /// the other messages, in the layout of the Mac.
+    case plugKeyboard(name: String)
     /// Set the phone clipboard, then paste it
     case paste(String)
+    /// Press Copy or Cut on the phone: the text comes back when its clipboard changes
+    case copy(cut: Bool)
 
     /// Turns the screen on, and does nothing if it is already on (KEYCODE_WAKEUP)
     static let wakeUp: [ControlMessage] = [.key(.down, code: 224, meta: 0), .key(.up, code: 224, meta: 0)]
@@ -40,6 +45,17 @@ enum ControlMessage {
 
     /// KEYCODE_APP_SWITCH
     static let recents: [ControlMessage] = [.key(.down, code: 187, meta: 0), .key(.up, code: 187, meta: 0)]
+
+    /// The HID description of a standard keyboard (see app/src/hid/hid_keyboard.c in scrcpy)
+    private static let keyboardDescriptor: [UInt8] = [
+        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, // a keyboard
+        0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, // modifiers
+        0x75, 0x08, 0x95, 0x01, 0x81, 0x01, // reserved
+        0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x75, 0x01, 0x95, 0x05, 0x91, 0x02, // lights
+        0x75, 0x03, 0x95, 0x01, 0x91, 0x01, // padding
+        0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x15, 0x00, 0x25, 0x65, 0x75, 0x08, 0x95, 0x06, 0x81, 0x00, // keys
+        0xc0,
+    ]
 
     // Limits of the server
     static let maxTextLength = 300
@@ -63,9 +79,17 @@ enum ControlMessage {
             return [5]
         case let .displayPower(on):
             return [10, on ? 1 : 0]
+        case let .plugKeyboard(name):
+            let name = Array(name.utf8)
+            // Its number, no vendor, then a product: without one, a new name is a new keyboard to Android
+            let device: [UInt8] = [0, 1, 0, 0, 0, 1]
+            let head: [UInt8] = [12] + device + [UInt8(name.count)] + name
+            return head + be(UInt16(Self.keyboardDescriptor.count)) + Self.keyboardDescriptor
         case let .paste(text):
             // Sequence 0: no acknowledgement
             return [9] + be(UInt64(0)) + [1] + be(UInt32(text.utf8.count)) + text.utf8
+        case let .copy(cut):
+            return [8, cut ? 2 : 1]
         }
     }
 
@@ -96,4 +120,23 @@ enum ControlMessage {
     private func fixed(_ value: Double) -> Int16 {
         Int16(min(max(value / 16, -1) * 32768, 32767))
     }
+}
+
+/// The next text copied on the phone, among the messages which come back from the server (see
+/// app/src/device_msg.c in scrcpy 5.2); nil once disconnected
+func nextCopiedText(_ read: (Int) -> [UInt8]?) -> String? {
+    func number(_ length: Int) -> Int? { read(length)?.reduce(0) { $0 << 8 | Int($1) } }
+    while let type = number(1) {
+        switch type {
+        case 0:
+            guard let length = number(4), length <= 1 << 18, let text = read(length) else { return nil }
+            return String(decoding: text, as: UTF8.self)
+        case 1: // a paste was received
+            guard read(8) != nil else { return nil }
+        case 2: // the lights of the keyboard
+            guard read(2) != nil, let length = number(2), read(length) != nil else { return nil }
+        default: return nil
+        }
+    }
+    return nil
 }

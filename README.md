@@ -11,8 +11,9 @@ catch. Here they are your phone and your Mac.
 
 ## What works
 
-- Live screen at 60 fps, decoded in hardware by macOS. A short buffer keeps the motion even
-  when the Wi-Fi does not; choose how long in the settings
+- Live screen at the frame rate of the phone, up to 120 fps, decoded in hardware by macOS. A
+  short buffer keeps the motion even when the Wi-Fi does not; choose how long in the settings
+- When the connection drops, Paranza looks for the phone until it is back; the mascot waits with you
 - Click to tap, click and drag to swipe, right-click to go back
 - Fast and long swipes are shortcuts; the others turn pages, scroll lists and drag. Choose how fast
   and how long in the settings (<kbd>Cmd</kbd>+<kbd>,</kbd>)
@@ -29,16 +30,30 @@ catch. Here they are your phone and your Mac.
   lands again at the edges. Turn it off in the settings
 - No window border: move the pointer to the top of the phone to show the bar which moves,
   minimizes and closes it. The window reopens where you left it
+- Move the pointer to an edge of the phone and a key slides out from behind it: back on the left,
+  recent apps on the right, home at the bottom. They stay hidden while you use the rest of the phone
 - Phone held sideways: the icon in the top left corner, or <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>F</kbd>,
-  fills the screen of the Mac. It ends when the phone turns upright again
+  fills the screen of the Mac. It ends with <kbd>Esc</kbd>, or when the phone turns upright again
 - The phone stays on while you use it from the Mac, and sleeps as usual when you stop
 - The moon in the bar turns off only the screen of the phone, while you keep using it from the
   Mac. The phone stays unlocked: its power button turns the screen on again
 - When the phone sleeps, a small octopus keeps its place: click it to wake the phone
 - Typing with your Mac keyboard layout, accents included
-- <kbd>Cmd</kbd>+<kbd>V</kbd> to paste text from the Mac to the phone
+- The phone sees a physical keyboard while Paranza is connected, so the one of Android stays away.
+  If the phone is set to show it anyway, Paranza turns that option off, and on again at the end.
+  If you open it yourself, with the round button of Gboard, it stays until the next connection
+- While you are not writing on the phone, some keys are shortcuts: <kbd>Space</kbd> home,
+  <kbd>Backspace</kbd> back, <kbd>N</kbd> notifications, <kbd>R</kbd> recent apps.
+  Turn them on and off with the keyboard in the bar, or with <kbd>Cmd</kbd>+<kbd>K</kbd>
+- Text copied on the phone, in any way, is ready to paste on the Mac. <kbd>Cmd</kbd>+<kbd>C</kbd>
+  and <kbd>Cmd</kbd>+<kbd>X</kbd> copy and cut the text selected on the phone,
+  <kbd>Cmd</kbd>+<kbd>V</kbd> pastes there the text of the Mac
+- The other shortcuts are those of the Mac too: <kbd>Cmd</kbd>+<kbd>A</kbd> selects all,
+  <kbd>Cmd</kbd>+<kbd>Z</kbd> undoes, <kbd>Option</kbd> or <kbd>Cmd</kbd> with an arrow or
+  <kbd>Backspace</kbd> moves or deletes by word or by line. In general <kbd>Cmd</kbd> is the
+  <kbd>Ctrl</kbd> of Android, except for the shortcuts of Paranza itself
 
-Not there yet: audio, copying from the phone to the Mac, pinch to zoom, file transfer,
+Not there yet: audio, pinch to zoom, file transfer,
 choosing between several phones.
 
 ## Requirements
@@ -92,7 +107,8 @@ Remove it with `adb uninstall paranza.playground`.
 ## How it works
 
 The app starts the unmodified [scrcpy](https://github.com/Genymobile/scrcpy) 5.2 server on
-the phone through adb. The server streams the screen as H.264 and receives input events.
+the phone through adb. The server streams the screen as H.265, or H.264 if the phone has no
+hardware encoder for it, and receives input events.
 Everything on the Mac side is written in Swift with system frameworks only.
 
 | File | Role |
@@ -104,12 +120,15 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `Fingertip.swift` | The circle which replaces the cursor, and the ring for debugging |
 | `Pacer.swift` | When to show each frame, to keep the pace of the phone |
 | `DelayMeter.swift` | Times the touches for the `delay` page of the Playground, if installed |
+| `KeyShortcuts.swift` | Keys which are shortcuts while nobody is writing |
+| `SoftKeyboard.swift` | Asks the phone whether its keyboard is open |
 | `Flick.swift` | Recognizes the fast swipe |
 | `Swipe.swift` | Turns two fingers on the trackpad into touches |
 | `PhoneView.swift` | Video layer, mouse, trackpad and keyboard |
 | `Mascot.swift` | The octopus shown while the phone sleeps |
 | `Placement.swift` | Size and position of the window |
 | `SelfTest.swift` | The self-test |
+| `SideBar.swift` | The keys which slide out of the edges of the phone |
 | `SettingsWindow.swift` | The settings, beside the phone |
 | `TitleBar.swift` | The bar which appears above the phone |
 
