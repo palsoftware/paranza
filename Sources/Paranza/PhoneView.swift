@@ -4,18 +4,20 @@ import AppKit
 /// Shows the phone screen and turns mouse, trackpad and keyboard events into messages
 final class PhoneView: NSView, NSTextInputClient {
     let videoLayer = AVSampleBufferDisplayLayer()
-    var videoSize: VideoSize?
-    var send: (ControlMessage) -> Void = { _ in }
-
-    /// The finger driven by the trackpad, in video coordinates
-    private struct Swipe {
-        let start: VideoPoint
-        var x: Double
-        var y: Double
-        let size: VideoSize
-        var finger: ControlMessage.Finger
-        var point: VideoPoint { VideoPoint(x: Int(x), y: Int(y)) }
+    var videoSize: VideoSize? {
+        didSet {
+            window?.invalidateCursorRects(for: self)
+            if videoSize != oldValue { cancelSwipe() } // it started on a screen of another shape
+            moveFingertip()
+            if landscape != (oldValue.map { $0.width > $0.height } ?? false) { showFullScreenButton() }
+        }
     }
+    var landscape: Bool { videoSize.map { $0.width > $0.height } ?? false }
+    var toggleFullScreen: () -> Void = {}
+    let fullScreenButton = FullScreenButton()
+    var send: (ControlMessage) -> Void = { _ in }
+    var touched: (_ time: TimeInterval) -> Void = { _ in }
+    var swipeEnded: (_ speed: Double, _ length: Double, _ shortcut: Flick.Shortcut?) -> Void = { _, _, _ in }
 
     /// The screen of the phone is off: the mascot invites to click, and a click wakes it up
     var asleep = false {
@@ -23,16 +25,36 @@ final class PhoneView: NSView, NSTextInputClient {
             guard asleep != oldValue else { return }
             mascot.isHidden = !asleep
             if asleep { mascot.start() } else { mascot.stop() }
+            window?.invalidateCursorRects(for: self)
+            moveFingertip()
+            updateInUse()
+            showFullScreenButton()
             setAccessibilityElement(asleep)
             setAccessibilityRole(asleep ? .button : nil)
             setAccessibilityLabel(asleep ? "Wake the phone" : nil)
         }
     }
     private let mascot = MascotLayer()
+    private let fingertip = FingertipWindow()
+    private let marker = TouchMarkerLayer()
+    private var hovering = false { didSet { updateInUse() } }
+
+    /// The user is about to touch the phone: the pointer is over it, or the keyboard types on it
+    private(set) var inUse = false { didSet { if inUse != oldValue { inUseChanged(inUse) } } }
+    var inUseChanged: (Bool) -> Void = { _ in }
+    private func updateInUse() { inUse = !asleep && (hovering || window?.isKeyWindow == true) }
 
     private var touching = false
+    private var mouseStart = VideoPoint(x: 0, y: 0)
+    private enum ThreeFingers { case none, started(NSPoint), decided }
+    private var threeFingers = ThreeFingers.none
+    private var swipedUp = false
+    private var pointerStart: CGPoint? // on the screen, when three fingers landed
+    private var pointerHeld = false
+    private var mostFingers = 0 // since the trackpad was free
+    private var ignoreUntil: TimeInterval = 0 // what remains of a gesture already recognized
     private var swipe: Swipe?
-    private var pendingSwipe: CGVector? // movement before the finger touches the screen
+    private var flick = Flick(start: 0)
     private var markedText = "" // dead key or input method in progress
 
     override init(frame: NSRect) {
@@ -41,8 +63,22 @@ final class PhoneView: NSView, NSTextInputClient {
         wantsLayer = true
         videoLayer.backgroundColor = .black
         videoLayer.videoGravity = .resizeAspect
+        // The times of the frames are on the clock of the Mac
+        var timebase: CMTimebase?
+        let clock = CMClockGetHostTimeClock()
+        CMTimebaseCreateWithSourceClock(allocator: nil, sourceClock: clock, timebaseOut: &timebase)
+        if let timebase {
+            CMTimebaseSetTime(timebase, time: CMClockGetTime(clock))
+            CMTimebaseSetRate(timebase, rate: 1)
+            videoLayer.controlTimebase = timebase
+        }
+        allowedTouchTypes = [.indirect] // the fingers on the trackpad, for the gestures with three
         mascot.isHidden = true
         videoLayer.addSublayer(mascot)
+        videoLayer.addSublayer(fullScreenButton)
+        videoLayer.addSublayer(marker)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
     }
 
     override func layout() {
@@ -50,7 +86,9 @@ final class PhoneView: NSView, NSTextInputClient {
         CATransaction.begin()
         CATransaction.setDisableActions(true) // follow the window without any lag
         mascot.frame = bounds
+        fullScreenButton.position = CGPoint(x: bounds.minX + 22, y: bounds.maxY - 22)
         CATransaction.commit()
+        moveFingertip()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -65,6 +103,81 @@ final class PhoneView: NSView, NSTextInputClient {
         return true
     }
 
+    // MARK: Fingertip
+
+    /// Where the video is in this view
+    private var videoRect: NSRect? {
+        guard let size = videoSize else { return nil }
+        let rect = AVMakeRect(aspectRatio: NSSize(width: size.width, height: size.height), insideRect: bounds)
+        return rect.width > 0 && rect.height > 0 ? rect : nil
+    }
+
+    override func resetCursorRects() {
+        if let videoRect, !asleep { addCursorRect(videoRect, cursor: FingertipLayer.noCursor) }
+    }
+
+    override func viewDidMoveToWindow() {
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyWindowChanged), name: name, object: window)
+        }
+    }
+
+    @objc private func keyWindowChanged() {
+        moveFingertip()
+        updateInUse()
+    }
+
+    private func viewPoint(_ point: VideoPoint, in rect: NSRect, of size: VideoSize) -> NSPoint {
+        NSPoint(
+            x: rect.minX + Double(point.x) / Double(size.width) * rect.width,
+            y: rect.maxY - Double(point.y) / Double(size.height) * rect.height)
+    }
+
+    /// The fingertip follows the fingers of the user, even out of the phone, or the pointer when
+    /// nothing touches the screen. The marker shows what the phone receives instead.
+    private func moveFingertip(gliding: Bool = false) {
+        guard let window else { return }
+        var (natural, real): (NSPoint?, NSPoint?)
+        if let videoRect, let videoSize, !asleep {
+            let pointer = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if let swipe {
+                let start = viewPoint(swipe.start, in: videoRect, of: videoSize)
+                natural = NSPoint(x: start.x + swipe.travelled.dx, y: start.y - swipe.travelled.dy)
+                real = !swipe.touches ? nil : viewPoint(swipe.point, in: videoRect, of: videoSize)
+            } else if touching {
+                natural = pointer
+                real = NSPoint(
+                    x: min(max(pointer.x, videoRect.minX), videoRect.maxX),
+                    y: min(max(pointer.y, videoRect.minY), videoRect.maxY))
+            } else if hovering, window.isKeyWindow, videoRect.contains(pointer) {
+                natural = pointer // in the other cases macOS shows its own cursor
+            }
+        }
+        marker.show(at: real)
+        fingertip.show(
+            at: natural.map { window.convertPoint(toScreen: convert($0, to: nil)) }, over: window,
+            touching: touching || swipe != nil, gliding: gliding)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        moveFingertip()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        moveFingertip()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        moveFingertip()
+        showFullScreenButton()
+    }
+
+    private func showFullScreenButton() {
+        if landscape, !asleep { fullScreenButton.showForAWhile() } else { fullScreenButton.hide() }
+    }
+
     // MARK: Mouse and trackpad
 
     // One click is enough to wake the phone, even from another app
@@ -72,10 +185,8 @@ final class PhoneView: NSView, NSTextInputClient {
 
     /// Position in the video, clamped to its edges, and whether the event was inside
     private func locate(_ event: NSEvent) -> (point: VideoPoint, size: VideoSize, inside: Bool)? {
-        guard let size = videoSize else { return nil }
+        guard let size = videoSize, let rect = videoRect else { return nil }
         let ratio = NSSize(width: size.width, height: size.height)
-        let rect = AVMakeRect(aspectRatio: ratio, insideRect: bounds)
-        guard rect.width > 0, rect.height > 0 else { return nil }
         let location = convert(event.locationInWindow, from: nil)
         let x = Int((location.x - rect.minX) / rect.width * ratio.width)
         let y = Int((rect.maxY - location.y) / rect.height * ratio.height)
@@ -85,23 +196,36 @@ final class PhoneView: NSView, NSTextInputClient {
 
     override func mouseDown(with event: NSEvent) {
         if asleep { return wakeUp() }
-        guard let (point, size, inside) = locate(event), inside else { return }
+        if fullScreenButton.shown, fullScreenButton.frame.contains(convert(event.locationInWindow, from: nil)) {
+            return toggleFullScreen()
+        }
+        guard event.timestamp >= ignoreUntil, let (point, size, inside) = locate(event), inside else { return }
+        cancelSwipe() // fingers may rest on the trackpad while another one clicks
         touching = true
+        mouseStart = point
+        moveFingertip()
         send(.touch(.down, point, size))
+        touched(event.timestamp)
     }
 
     override func mouseDragged(with event: NSEvent) {
+        moveFingertip()
         guard touching, let (point, size, _) = locate(event) else { return }
         send(.touch(.move, point, size))
     }
 
     override func mouseUp(with event: NSEvent) {
+        releasePointer()
         guard touching, let (point, size, _) = locate(event) else { return }
         touching = false
+        moveFingertip()
         send(.touch(.up, point, size))
     }
 
-    override func rightMouseDown(with event: NSEvent) { send(.backOrScreenOn(.down)) }
+    override func rightMouseDown(with event: NSEvent) {
+        cancelSwipe() // this click is made with two fingers
+        send(.backOrScreenOn(.down))
+    }
     override func rightMouseUp(with event: NSEvent) { send(.backOrScreenOn(.up)) }
 
     override func scrollWheel(with event: NSEvent) {
@@ -118,67 +242,143 @@ final class PhoneView: NSView, NSTextInputClient {
         }
     }
 
-    /// Two fingers on the trackpad are one finger on the phone, starting under the cursor
+    /// Two fingers on the trackpad are one finger on the phone, under the cursor. It touches the
+    /// screen as soon as they rest, before any movement: it can stop a list or hold an icon.
     private func trackpadScroll(with event: NSEvent) {
-        if event.phase.contains(.began) {
-            liftSwipe()
-            pendingSwipe = .zero
+        if event.phase.contains(.mayBegin) {
+            cancelSwipe()
+            startSwipe(event)
+        } else if event.phase.contains(.began), swipe == nil {
+            startSwipe(event) // the fingers were already moving when they landed
         }
         let delta = CGVector(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY)
-        if swipe != nil {
-            moveSwipe(by: delta)
-        } else if var pending = pendingSwipe {
-            pending.dx += delta.dx
-            pending.dy += delta.dy
-            pendingSwipe = pending
-            // Wait for a real movement, otherwise Android would see a tap
-            if hypot(pending.dx, pending.dy) >= 10 {
-                pendingSwipe = nil
-                startSwipe(event)
-                moveSwipe(by: pending)
-            }
+        flick.add(delta, at: event.timestamp)
+        moveSwipe(by: delta, at: event.timestamp)
+        if event.phase.contains(.ended), swipe != nil {
+            let shortcut = flick.shortcut(at: event.timestamp)
+            let velocity = flick.velocity(at: event.timestamp)
+            swipeEnded(hypot(velocity.dx, velocity.dy), flick.length, shortcut)
+            if let shortcut { replaceTouch(with: shortcut) }
         }
         if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-            liftSwipe()
-            pendingSwipe = nil
+            if flick.onlyRested(until: event.timestamp) { cancelSwipe() } else { liftSwipe() }
         }
     }
 
     private func startSwipe(_ event: NSEvent) {
-        guard !touching, let (start, size, inside) = locate(event), inside else { return }
-        swipe = Swipe(start: start, x: Double(start.x), y: Double(start.y), size: size, finger: .trackpadA)
+        flick = Flick(start: event.timestamp)
+        guard !touching, !asleep, event.timestamp >= ignoreUntil, let (start, size, inside) = locate(event), inside else { return }
+        swipe = Swipe(start: start, size: size, at: event.timestamp)
+        moveFingertip()
         send(.touch(.down, start, size, finger: .trackpadA))
+        touched(event.timestamp)
     }
 
-    private func moveSwipe(by delta: CGVector) {
-        guard var current = swipe, delta != .zero else { return }
-        let size = current.size
-        let ratio = NSSize(width: size.width, height: size.height)
-        let scale = ratio.width / AVMakeRect(aspectRatio: ratio, insideRect: bounds).width
-        // Distance to the edge the finger is moving to: now, and from where the gesture started
-        let up = delta.dy < 0
-        let left = up ? current.y : ratio.height - current.y
-        let room = up ? Double(current.start.y) : ratio.height - Double(current.start.y)
-        if left - abs(delta.dy) * scale < ratio.height / 50, room > ratio.height / 16, delta.dy != 0 {
-            // No more room: put another finger where the gesture started, then lift this one.
-            // The view keeps scrolling with the new finger, without any jump or inertia.
-            let old = current
-            current.finger = old.finger == .trackpadA ? .trackpadB : .trackpadA
-            current.y = Double(old.start.y)
-            send(.touch(.down, current.point, size, finger: current.finger))
-            send(.touch(.up, old.point, size, finger: old.finger))
+    private func moveSwipe(by delta: CGVector, at time: TimeInterval) {
+        guard swipe != nil, let videoSize, let videoRect else { return }
+        let messages = swipe!.move(by: delta, at: time, scale: Double(videoSize.width) / videoRect.width)
+        moveFingertip()
+        messages.forEach(send)
+    }
+
+    override func touchesBegan(with event: NSEvent) { trackFingers(event) }
+    override func touchesMoved(with event: NSEvent) { trackFingers(event) }
+    override func touchesEnded(with event: NSEvent) { trackFingers(event) }
+    override func touchesCancelled(with event: NSEvent) {
+        (threeFingers, mostFingers, swipedUp) = (.none, 0, false)
+    }
+
+    private func trackFingers(_ event: NSEvent) {
+        let touches = event.touches(matching: .touching, in: self)
+        var center = NSPoint.zero // in points, 72 per inch of trackpad
+        for touch in touches {
+            center.x += touch.normalizedPosition.x * touch.deviceSize.width / Double(touches.count)
+            center.y += touch.normalizedPosition.y * touch.deviceSize.height / Double(touches.count)
         }
-        // Horizontally, stop at the edge: a swipe must not turn several pages
-        current.x = min(max(current.x + delta.dx * scale, 0), ratio.width - 1)
-        current.y = min(max(current.y + delta.dy * scale, 0), ratio.height - 1)
-        swipe = current
-        send(.touch(.move, current.point, size, finger: current.finger))
+        fingersMoved(touches.count, center: center, at: event.timestamp)
+    }
+
+    /// macOS does not report a swipe with three fingers which it may use to drag. A drag which goes
+    /// up has already touched the phone: replace that touch.
+    func fingersMoved(_ count: Int, center: NSPoint, at time: TimeInterval) {
+        if mostFingers == 0, count > 0 { releasePointer() } // a new gesture
+        mostFingers = max(mostFingers, count)
+        if count != 3 || mostFingers > 3 {
+            threeFingers = .none
+        } else if case .none = threeFingers {
+            threeFingers = .started(center)
+            pointerStart = CGEvent(source: nil)?.location
+        } else if case let .started(start) = threeFingers,
+            let up = Flick.isThreeFingerSwipeUp(CGVector(dx: center.x - start.x, dy: start.y - center.y)) {
+            threeFingers = .decided
+            if up, !asleep {
+                swipedUp = true
+                holdPointer()
+                replaceTouch(with: .recents)
+            }
+        }
+        if swipedUp { ignoreUntil = time + 0.4 } // the same fingers must not touch the phone again
+        if count == 0 { (mostFingers, swipedUp) = (0, false) }
+    }
+
+    /// The drag of macOS has also moved the pointer: put it back, and keep it there while the
+    /// drag ends, or it would jump at the next movement
+    private func holdPointer() {
+        guard let pointerStart else { return }
+        pointerHeld = true
+        CGAssociateMouseAndMouseCursorPosition(0)
+        CGWarpMouseCursorPosition(pointerStart)
+        // Whatever happens, never leave the user without a pointer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.releasePointer() }
+    }
+
+    private func releasePointer() {
+        guard pointerHeld else { return }
+        pointerHeld = false
+        CGAssociateMouseAndMouseCursorPosition(1)
+        moveFingertip()
+    }
+
+    private func replaceTouch(with shortcut: Flick.Shortcut) {
+        fingertip.flash(shortcut)
+        switch shortcut {
+        case .back: replaceTouch(with: [.backOrScreenOn(.down), .backOrScreenOn(.up)])
+        case .home: replaceTouch(with: ControlMessage.home)
+        case .notifications: replaceTouch(with: [.expandNotifications])
+        case .recents: replaceTouch(with: ControlMessage.recents)
+        }
+    }
+
+    /// The finger may have moved the page: put it back and cancel the touch, then send the shortcut
+    private func replaceTouch(with shortcut: [ControlMessage]) {
+        if touching, let videoSize {
+            touching = false
+            swipe = Swipe(start: mouseStart, size: videoSize, at: 0, finger: .mouse)
+        }
+        guard var current = swipe else { return shortcut.forEach(send) }
+        swipe = nil
+        moveFingertip(gliding: true)
+        current.putBack().forEach(send)
+        // Android drops a movement which is cancelled within the same frame
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [self] in
+            current.cancel(in: videoSize).forEach(send)
+            shortcut.forEach(send)
+        }
+    }
+
+    /// Lift the finger without any tap or inertia
+    private func cancelSwipe() {
+        guard let current = swipe else { return }
+        swipe = nil
+        moveFingertip(gliding: true)
+        current.cancel(in: videoSize).forEach(send)
     }
 
     private func liftSwipe() {
         guard let current = swipe else { return }
         swipe = nil
-        send(.touch(.up, current.point, current.size, finger: current.finger))
+        moveFingertip(gliding: true) // back to the pointer, where the next gesture starts
+        current.lift(in: videoSize).forEach(send)
     }
 
     // MARK: Keyboard
@@ -223,6 +423,7 @@ final class PhoneView: NSView, NSTextInputClient {
     }
 
     @objc func paste(_ sender: Any?) {
+        if asleep { return wakeUp() }
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
         guard text.utf8.count <= ControlMessage.maxPasteLength else { return NSSound.beep() }
         send(.paste(text))

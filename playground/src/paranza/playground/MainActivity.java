@@ -3,6 +3,7 @@ package paranza.playground;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -18,16 +19,33 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
+import android.widget.TextView;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 
 /**
  * A neutral place to try Paranza: it shows the input it receives, and logs it for the tests.
- * Choose the page with the buttons, or with "am start ... --es page touch|list|text".
+ * Choose the page with the buttons, or with "am start ... --es page touch|list|text|blocks|motion|delay|back".
  */
 public final class MainActivity extends Activity {
     static final String TAG = "ParanzaPlayground";
-    private static final String[] PAGES = {"touch", "list", "text"};
+    private static final String[] PAGES = {"touch", "list", "text", "blocks", "motion", "delay", "back"};
+
+    private static final int MOTION = 4;
+    private static final int DELAY = 5;
+    private static final int BACK = 6;
 
     private final View[] pages = new View[PAGES.length];
+    private LinearLayout tabs;
+    private TextView backLabel;
+    private int shown;
+    private int pageBeforeBack;
+    private int backs;
+    /** Registered only while the back page is open; an OnBackInvokedCallback, which needs Android 13 */
+    private Object backCallback;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -36,12 +54,18 @@ public final class MainActivity extends Activity {
         pages[0] = new TouchView(this);
         pages[1] = createList();
         pages[2] = createText();
+        pages[3] = new BlocksView(this);
+        pages[MOTION] = new MotionView(this);
+        pages[DELAY] = new DelayView(this);
+        pages[BACK] = createBack();
         for (View page : pages) content.addView(page);
 
-        LinearLayout tabs = new LinearLayout(this);
+        tabs = new LinearLayout(this);
         for (String page : PAGES) {
             Button button = new Button(this);
             button.setText(page);
+            button.setTextSize(12);
+            button.setPadding(0, 0, 0, 0);
             button.setOnClickListener(v -> {
                 log("click " + page);
                 show(page);
@@ -66,12 +90,72 @@ public final class MainActivity extends Activity {
     }
 
     private void show(String name) {
-        int shown = 0;
-        for (int i = 0; i < PAGES.length; i++) if (PAGES[i].equals(name)) shown = i;
+        int page = 0;
+        for (int i = 0; i < PAGES.length; i++) if (PAGES[i].equals(name)) page = i;
+        if (page == BACK && shown != BACK) {
+            pageBeforeBack = shown;
+            backs = 0;
+            backLabel.setText("Backs received: 0");
+        }
+        shown = page;
         for (int i = 0; i < PAGES.length; i++) pages[i].setVisibility(i == shown ? View.VISIBLE : View.GONE);
+        tabs.setVisibility(shown == BACK ? View.GONE : View.VISIBLE);
+        catchBack(shown == BACK);
         if (shown == 1) ((ListView) pages[1]).setSelection(100); // room to scroll both ways
         if (shown == 2) pages[2].requestFocus();
+        if (shown == DELAY) ((DelayView) pages[DELAY]).listen();
+        if (shown == MOTION) ((MotionView) pages[MOTION]).restart();
         log("page " + PAGES[shown]);
+    }
+
+    /** From Android 13 an app gets Back only through a callback; older versions call onBackPressed */
+    private void catchBack(boolean on) {
+        if (Build.VERSION.SDK_INT < 33 || on == (backCallback != null)) return;
+        OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
+        if (on) {
+            OnBackInvokedCallback callback = this::countBack;
+            dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            backCallback = callback;
+        } else {
+            dispatcher.unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
+            backCallback = null;
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (shown == BACK) countBack();
+        else super.onBackPressed();
+    }
+
+    private void countBack() {
+        backs++;
+        String time = new SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT).format(new Date());
+        backLabel.setText("Backs received: " + backs + "\nLast at " + time);
+        log("back " + backs);
+    }
+
+    private View createBack() {
+        Button close = new Button(this);
+        close.setText("\u2715");
+        close.setContentDescription("Leave the back page");
+        close.setOnClickListener(v -> {
+            log("click close");
+            show(PAGES[pageBeforeBack]);
+        });
+        backLabel = new TextView(this);
+        backLabel.setTextSize(28);
+        backLabel.setTextColor(Color.WHITE);
+        backLabel.setGravity(Gravity.CENTER);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams corner = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        corner.gravity = Gravity.END;
+        page.addView(close, corner);
+        page.addView(backLabel, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        return page;
     }
 
     private View createList() {

@@ -11,11 +11,29 @@ catch. Here they are your phone and your Mac.
 
 ## What works
 
-- Live screen, decoded in hardware by macOS
+- Live screen at 60 fps, decoded in hardware by macOS. A short buffer keeps the motion even
+  when the Wi-Fi does not; choose how long in the settings
 - Click to tap, click and drag to swipe, right-click to go back
-- Two fingers on the trackpad act as one finger on the phone, edge gestures included
+- Fast and long swipes are shortcuts; the others turn pages, scroll lists and drag. Choose how fast
+  and how long in the settings (<kbd>Cmd</kbd>+<kbd>,</kbd>)
+  - Two fingers to a side: back
+  - Two fingers up: home
+  - Two fingers down: notifications
+- Three fingers up, at any speed, show the recent apps. In System Settings, Mission Control must
+  use four fingers
+- Two fingers on the trackpad act as one finger on the phone, edge gestures included. They
+  touch the screen as soon as they rest: hold them still for a long press, then drag
+- A translucent white circle replaces the cursor over the phone: it follows your fingers, even
+  out of the window, gets smaller while it touches, and shows the icon of each shortcut
+- For debugging, an orange ring shows where the phone is really touched: a long swipe lifts and
+  lands again at the edges. Turn it off in the settings
 - No window border: move the pointer to the top of the phone to show the bar which moves,
   minimizes and closes it. The window reopens where you left it
+- Phone held sideways: the icon in the top left corner, or <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>F</kbd>,
+  fills the screen of the Mac. It ends when the phone turns upright again
+- The phone stays on while you use it from the Mac, and sleeps as usual when you stop
+- The moon in the bar turns off only the screen of the phone, while you keep using it from the
+  Mac. The phone stays unlocked: its power button turns the screen on again
 - When the phone sleeps, a small octopus keeps its place: click it to wake the phone
 - Typing with your Mac keyboard layout, accents included
 - <kbd>Cmd</kbd>+<kbd>V</kbd> to paste text from the Mac to the phone
@@ -27,8 +45,8 @@ choosing between several phones.
 
 - macOS 14.4 or later
 - The Swift toolchain (`xcode-select --install`)
-- adb (`brew install --cask android-platform-tools`). It is expected in
-  `/opt/homebrew/bin/adb`.
+- adb (`brew install --cask android-platform-tools`, or the one of Android Studio). If yours is
+  somewhere else, set `ADB` to its path
 - An Android phone with USB debugging or Wireless debugging turned on in the
   [developer options](https://developer.android.com/studio/debug/dev-options)
 
@@ -49,9 +67,19 @@ Run the self-test with `Paranza.app/Contents/MacOS/Paranza --self-test`, and add
 
 ## Testing on a phone
 
-`playground/` is a small Android app to try Paranza without touching your own apps. It has
-three pages (touches, a long list, text), needs no permission, and logs everything it
-receives. It needs the Android SDK and a JDK, not Gradle.
+`playground/` is a small Android app to try Paranza without touching your own apps. It needs
+no permission, and logs everything it receives. To build it you need the Android SDK and a
+JDK, not Gradle.
+
+| Page | What it is for |
+|---|---|
+| `touch` | Shows the path of every finger |
+| `list` | A long list to scroll |
+| `text` | Typing and pasting |
+| `blocks` | Numbered blocks to hold and drag, like the icons of the Home screen |
+| `motion` | A detailed picture which scrolls and zooms for 20 seconds, the worst case for the video |
+| `delay` | How long your touch on the Mac takes to reach the phone, and to be seen back on the Mac |
+| `back` | Counts every Back without leaving the page; the ✕ at the top closes it |
 
 ```bash
 playground/build.sh --install
@@ -70,11 +98,19 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | File | Role |
 |---|---|
 | `Phone.swift` | adb, server startup, sockets |
-| `Stream.swift` | Video packets, self-test |
+| `Stream.swift` | Video packets |
 | `Control.swift` | Messages sent to the phone |
+| `FullScreenButton.swift` | The icon to fill the screen, when the phone is sideways |
+| `Fingertip.swift` | The circle which replaces the cursor, and the ring for debugging |
+| `Pacer.swift` | When to show each frame, to keep the pace of the phone |
+| `DelayMeter.swift` | Times the touches for the `delay` page of the Playground, if installed |
+| `Flick.swift` | Recognizes the fast swipe |
+| `Swipe.swift` | Turns two fingers on the trackpad into touches |
 | `PhoneView.swift` | Video layer, mouse, trackpad and keyboard |
 | `Mascot.swift` | The octopus shown while the phone sleeps |
 | `Placement.swift` | Size and position of the window |
+| `SelfTest.swift` | The self-test |
+| `SettingsWindow.swift` | The settings, beside the phone |
 | `TitleBar.swift` | The bar which appears above the phone |
 
 The client and the server must have the same version. To update the server, replace
@@ -90,6 +126,7 @@ and turn debugging off when you don't need it.
 
 [Apache License 2.0](LICENSE). `Resources/scrcpy-server` is part of scrcpy, copyright
 Genymobile and Romain Vimont, under the [same license](Resources/LICENSE-scrcpy).
+The icons of the shortcuts are Material Icons by Google, under the same license too.
 
 Paranza is not affiliated with Google, Genymobile or the scrcpy project. Android is a
 trademark of Google LLC.

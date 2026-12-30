@@ -12,7 +12,7 @@ struct VideoSize: Equatable {
 
 /// Messages sent to the phone (see app/src/control_msg.c in scrcpy 5.2)
 enum ControlMessage {
-    enum Action: UInt8 { case down, up, move }
+    enum Action: UInt8 { case down, up, move, cancel }
     // Any distinct values, except -1: the server handles it as a mouse
     enum Finger: Int64 { case mouse = -2, trackpadA = 1, trackpadB = 2 }
 
@@ -23,11 +23,23 @@ enum ControlMessage {
     /// In wheel notches, positive for right and up
     case scroll(VideoPoint, VideoSize, horizontal: Double, vertical: Double)
     case backOrScreenOn(Action)
+    case expandNotifications
+    /// Only the light of the screen: Android keeps running, and the video too
+    case displayPower(on: Bool)
     /// Set the phone clipboard, then paste it
     case paste(String)
 
     /// Turns the screen on, and does nothing if it is already on (KEYCODE_WAKEUP)
     static let wakeUp: [ControlMessage] = [.key(.down, code: 224, meta: 0), .key(.up, code: 224, meta: 0)]
+
+    /// KEYCODE_UNKNOWN
+    static let emptyKey: [ControlMessage] = [.key(.down, code: 0, meta: 0), .key(.up, code: 0, meta: 0)]
+
+    /// KEYCODE_HOME
+    static let home: [ControlMessage] = [.key(.down, code: 3, meta: 0), .key(.up, code: 3, meta: 0)]
+
+    /// KEYCODE_APP_SWITCH
+    static let recents: [ControlMessage] = [.key(.down, code: 187, meta: 0), .key(.up, code: 187, meta: 0)]
 
     // Limits of the server
     static let maxTextLength = 300
@@ -47,6 +59,10 @@ enum ControlMessage {
             return [3] + position(point, size) + be(fixed(horizontal)) + be(fixed(vertical)) + be(UInt32(0))
         case let .backOrScreenOn(action):
             return [4, action.rawValue]
+        case .expandNotifications:
+            return [5]
+        case let .displayPower(on):
+            return [10, on ? 1 : 0]
         case let .paste(text):
             // Sequence 0: no acknowledgement
             return [9] + be(UInt64(0)) + [1] + be(UInt32(text.utf8.count)) + text.utf8

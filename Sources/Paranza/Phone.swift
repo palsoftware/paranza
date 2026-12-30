@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct PhoneError: LocalizedError {
@@ -20,6 +21,9 @@ final class Phone {
     private let server: Process
     private var screenLog: Process? // keeps its output open
     private let alive = Pipe() // closed by macOS even if the app crashes
+    private let beats = DispatchQueue(label: "beats")
+    private var beat: DispatchSourceTimer?
+    private var screenOn = false // only once Android has told so
 
     /// Blocking, must not be called from the main thread
     init(serverFile: URL) throws {
@@ -33,47 +37,46 @@ final class Phone {
         guard let port = UInt16(output) else { throw PhoneError("Invalid adb port: \(output)") }
         defer { _ = try? Adb.run("-s", serial, "forward", "--remove", "tcp:\(port)") }
 
-        server = try Adb.launch(
+        let server = try Adb.launch(
             "-s", serial, "shell", "CLASSPATH=\(Self.serverPath)", "app_process", "/",
             "com.genymobile.scrcpy.Server", Self.serverVersion, "scid=\(id)", "log_level=info",
             "tunnel_forward=true", "audio=false", "clipboard_autosync=false",
-            "power_on=false") // waking the phone is up to the user
-        do {
-            socket = try Self.connectToServer(port: port, server: server)
-        } catch {
-            server.terminate()
-            throw error
+            "power_on=false", // waking the phone is up to the user
+            // At 120 fps and full size the encoder of the phone falls behind, and everything lags
+            // by 100 ms when the whole screen moves. This size is about the pixels of a window on a Mac
+            "max_fps=60", "max_size=1920")
+        self.server = server
+        var opened: [Int32] = []
+        var ready = false
+        defer {
+            if !ready {
+                opened.forEach { Darwin.close($0) }
+                server.terminate()
+            }
         }
-        guard let control = Self.connect(port: port) else {
-            Darwin.close(socket)
-            server.terminate()
-            throw PhoneError("The phone does not accept input.")
-        }
+        socket = try Self.connectToServer(port: port, server: server)
+        opened.append(socket)
+        guard let control = Self.connect(port: port) else { throw PhoneError("The phone does not accept input.") }
         controlSocket = control
+        opened.append(control)
         var on: Int32 = 1
         setsockopt(control, IPPROTO_TCP, TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))
         // Report write errors instead of killing the app
         setsockopt(control, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        _ = fcntl(alive.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
 
         // Fixed-size field, padded with zeros
         guard let model = Self.read(socket, 64), let codec = Self.read(socket, 4) else {
-            Darwin.close(socket)
-            Darwin.close(control)
-            server.terminate()
             throw PhoneError("The phone closed the connection.")
         }
-        guard codec == Array("h264".utf8) else {
-            Darwin.close(socket)
-            Darwin.close(control)
-            server.terminate()
-            throw PhoneError("The phone cannot stream its screen.")
-        }
+        guard codec == Array("h264".utf8) else { throw PhoneError("The phone cannot stream its screen.") }
         let deviceName = try? Adb.run("-s", serial, "shell", "settings", "get", "global", "device_name")
         if let deviceName, !deviceName.isEmpty, deviceName != "null" {
             name = deviceName
         } else {
             name = String(decoding: model.prefix { $0 != 0 }, as: UTF8.self)
         }
+        ready = true
     }
 
     func readHeader() -> PacketHeader? {
@@ -105,25 +108,80 @@ final class Phone {
         shutdown(socket, SHUT_RDWR)
         shutdown(controlSocket, SHUT_RDWR)
         server.terminate()
-        try? alive.fileHandleForWriting.close() // ends the screen log on the phone too
+        keepAwake(false)
+        beats.async { [alive] in try? alive.fileHandleForWriting.close() } // ends the screen log on the phone too
+    }
+
+    /// The Wi-Fi of the phone dozes after a few idle milliseconds, then the first touch waits up to
+    /// 150 ms. One byte every 20 ms keeps it awake: only while the user may touch, to spare the battery.
+    /// The screen would go off too, after 10 seconds on the lock screen: Android does not know that
+    /// somebody is looking.
+    func keepAwake(_ on: Bool) {
+        beats.async { [self] in
+            guard on != (beat != nil) else { return }
+            beat?.cancel()
+            beat = nil
+            guard on else { return }
+            let timer = DispatchSource.makeTimerSource(queue: beats)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(20))
+            var count = 0
+            timer.setEventHandler { [weak self, alive] in
+                try? alive.fileHandleForWriting.write(contentsOf: [10])
+                count += 1
+                if count % 150 == 0 { self?.keepScreenOn() } // every 3 seconds
+            }
+            timer.resume()
+            beat = timer
+        }
+    }
+
+    /// An empty key restarts the countdown of Android, and does nothing else. Only on a screen
+    /// already on: waking the phone is up to the user.
+    private func keepScreenOn() {
+        // Nobody at the Mac: let the phone sleep as usual
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        if screenOn, idle < 300 { ControlMessage.emptyKey.forEach(send) }
     }
 
     /// Follow the screen going on and off, from Android's event log: the server does not tell
     func watchScreen(_ onChange: @escaping (_ awake: Bool) -> Void) {
         let pipe = Pipe()
-        pipe.fileHandleForReading.readabilityHandler = { handle in
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil }
             // If the log ends, never leave the mascot over a screen which may be on
             let awake = data.isEmpty ? true : Self.isAwake(log: String(decoding: data, as: UTF8.self))
-            if let awake { DispatchQueue.main.async { onChange(awake) } }
+            guard let awake else { return }
+            self?.beats.async { self?.screenOn = awake && !data.isEmpty }
+            DispatchQueue.main.async { onChange(awake) }
         }
         // The past events come first, and the last one is the current state. After a long sleep
         // there may be none left, so ask for the state too.
         // adb does not notice a crash of the app, but its input ends: then "cat" returns
         screenLog = try? Adb.launch(
-            "-s", serial, "shell", "dumpsys deviceidle get screen; logcat -b events -v raw -s screen_toggled & cat; kill $!",
+            "-s", serial, "shell", "dumpsys deviceidle get screen; logcat -b events -v raw -s screen_toggled & cat >/dev/null; kill $!",
             input: alive, output: pipe)
+    }
+
+    /// The test app of this project
+    var hasPlayground: Bool { (try? Adb.run("-s", serial, "shell", "pm", "path", "paranza.playground")) != nil }
+
+    /// Connect to a local socket of the phone, asking the adb server directly: nil if nobody listens
+    func open(localSocket name: String) -> Int32? {
+        let port = ProcessInfo.processInfo.environment["ANDROID_ADB_SERVER_PORT"].flatMap(UInt16.init) ?? 5037
+        guard let fd = Self.connect(port: port) else { return nil }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        for service in ["host:transport:\(serial)", "localabstract:\(name)"] {
+            let request = Array((String(format: "%04x", service.utf8.count) + service).utf8)
+            guard Darwin.send(fd, request, request.count, 0) == request.count,
+                Self.read(fd, 4) == Array("OKAY".utf8)
+            else {
+                Darwin.close(fd)
+                return nil
+            }
+        }
+        return fd
     }
 
     static func isAwake(log: String) -> Bool? {
@@ -176,13 +234,15 @@ final class Phone {
 }
 
 enum Adb {
-    private static let executable = URL(
-        fileURLWithPath: ProcessInfo.processInfo.environment["ADB"] ?? "/opt/homebrew/bin/adb")
+    /// Homebrew on Apple silicon and on Intel, then Android Studio. Searched every time: the user
+    /// may install it and try again.
+    private static var executable: URL? {
+        let usual = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb", NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb"]
+        let paths = ProcessInfo.processInfo.environment["ADB"].map { [$0] } ?? usual
+        return paths.first(where: FileManager.default.isExecutableFile).map { URL(fileURLWithPath: $0) }
+    }
 
     static func start() throws {
-        guard FileManager.default.isExecutableFile(atPath: executable.path) else {
-            throw PhoneError("adb not found. Install it with: brew install --cask android-platform-tools")
-        }
         // No pipe here: the adb daemon would keep it open forever
         try launch("start-server").waitUntilExit()
     }
@@ -202,7 +262,7 @@ enum Adb {
     @discardableResult
     static func run(_ arguments: String...) throws -> String {
         let pipe = Pipe()
-        let process = makeProcess(arguments)
+        let process = try makeProcess(arguments)
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
@@ -217,7 +277,7 @@ enum Adb {
     static func launch(
         _ arguments: String..., input: Any = FileHandle.nullDevice, output: Any = FileHandle.standardError
     ) throws -> Process {
-        let process = makeProcess(arguments)
+        let process = try makeProcess(arguments)
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.standardError
@@ -225,7 +285,10 @@ enum Adb {
         return process
     }
 
-    private static func makeProcess(_ arguments: [String]) -> Process {
+    private static func makeProcess(_ arguments: [String]) throws -> Process {
+        guard let executable else {
+            throw PhoneError("adb not found. Install it with: brew install --cask android-platform-tools")
+        }
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments

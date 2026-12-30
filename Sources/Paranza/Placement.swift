@@ -14,8 +14,18 @@ func windowFrame(for video: NSSize, current: NSRect?, in screen: NSRect) -> NSRe
     let size = NSSize(width: (video.width * scale).rounded(), height: (video.height * scale).rounded())
     // Same shape: leave it exactly there, even if it is partly out of the screen
     if let current, abs(size.width - current.width) <= 1, abs(size.height - current.height) <= 1 { return current }
+    // Halves go to the even number, or the window would creep a point at every turn
     return NSRect(
-        x: min(max(center.x - size.width / 2, screen.minX), screen.maxX - size.width).rounded(),
-        y: min(max(center.y - size.height / 2, screen.minY), screen.maxY - size.height).rounded(),
+        x: min(max(center.x - size.width / 2, screen.minX), screen.maxX - size.width).rounded(.toNearestOrEven),
+        y: min(max(center.y - size.height / 2, screen.minY), screen.maxY - size.height).rounded(.toNearestOrEven),
         width: size.width, height: size.height)
+}
+
+/// Tops aligned, on the side of the phone with more room, never out of the screen
+func panelOrigin(for size: NSSize, beside phone: NSRect, in screen: NSRect) -> NSPoint {
+    let right = screen.maxX - phone.maxX >= phone.minX - screen.minX
+    let x = right ? phone.maxX + 12 : phone.minX - 12 - size.width
+    return NSPoint(
+        x: min(max(x, screen.minX), screen.maxX - size.width),
+        y: min(max(phone.maxY - size.height, screen.minY), screen.maxY - size.height))
 }

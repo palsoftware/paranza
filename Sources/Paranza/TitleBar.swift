@@ -9,6 +9,17 @@ final class TitleBar: NSWindow {
     private unowned let phoneWindow: NSWindow
     private var topEdge: NSTrackingArea?
     private var grab: NSPoint?
+    private let display = NSButton(image: NSImage(), target: nil, action: #selector(AppDelegate.toggleDisplay))
+
+    /// Whether the user turned off the screen of the phone from here; nil without any phone
+    var displayOff: Bool? {
+        didSet {
+            let label = displayOff == true ? "Turn on the phone's screen" : "Turn off the phone's screen, and keep using it here"
+            display.image = NSImage(systemSymbolName: displayOff == true ? "sun.max" : "moon", accessibilityDescription: label)
+            display.toolTip = label
+            display.isEnabled = displayOff != nil
+        }
+    }
 
     /// Always visible, for example until the phone is connected
     var pinned = true {
@@ -43,7 +54,14 @@ final class TitleBar: NSWindow {
         let minimize = NSWindow.standardWindowButton(.miniaturizeButton, for: mask)!
         minimize.target = self
         minimize.action = #selector(minimizePhone)
-        for view in [close, minimize, title] {
+        let settings = NSButton(
+            image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")!,
+            target: nil, action: #selector(AppDelegate.showSettings)) // found through the app delegate
+        settings.isBordered = false
+        settings.toolTip = "Settings"
+        display.isBordered = false
+        defer { displayOff = nil } // in a defer, to also set the icon
+        for view in [close, minimize, title, display, settings] {
             view.translatesAutoresizingMaskIntoConstraints = false
             bar.addSubview(view)
             view.centerYAnchor.constraint(equalTo: bar.centerYAnchor).isActive = true
@@ -51,6 +69,9 @@ final class TitleBar: NSWindow {
         NSLayoutConstraint.activate([
             close.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
             minimize.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 6),
+            settings.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
+            display.trailingAnchor.constraint(equalTo: settings.leadingAnchor, constant: -10),
+            title.trailingAnchor.constraint(lessThanOrEqualTo: display.leadingAnchor, constant: -8),
             title.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
             title.leadingAnchor.constraint(greaterThanOrEqualTo: minimize.trailingAnchor, constant: 8),
         ])
@@ -60,7 +81,7 @@ final class TitleBar: NSWindow {
     }
 
     func show() {
-        guard phoneWindow.isVisible, !phoneWindow.isMiniaturized else { return }
+        guard phoneWindow.isVisible, !phoneWindow.isMiniaturized, !phoneWindow.styleMask.contains(.fullScreen) else { return }
         place()
         if parent == nil { phoneWindow.addChildWindow(self, ordered: .above) } // moves with the phone
     }
