@@ -47,6 +47,20 @@ To build it somewhere else, pass the folder: `./make_app.sh ~/Desktop`.
 Run the self-test with `Paranza.app/Contents/MacOS/Paranza --self-test`, and add
 `--stats` instead to print the frame rate.
 
+## Testing on a phone
+
+`playground/` is a small Android app to try Paranza without touching your own apps. It has
+three pages (touches, a long list, text), needs no permission, and logs everything it
+receives. It needs the Android SDK and a JDK, not Gradle.
+
+```bash
+playground/build.sh --install
+adb shell am start -n paranza.playground/.MainActivity --es page list
+adb logcat -v raw -s ParanzaPlayground
+```
+
+Remove it with `adb uninstall paranza.playground`.
+
 ## How it works
 
 The app starts the unmodified [scrcpy](https://github.com/Genymobile/scrcpy) 5.2 server on
