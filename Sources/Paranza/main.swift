@@ -3,7 +3,11 @@ import CoreMedia
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let view = PhoneView()
+    private static let frameName = "Phone"
+
     private var window: NSWindow!
+    private var titleBar: TitleBar!
+    private var placed = false // by the user, now or the last time
     private var phone: Phone?
     private var stopping = false
     private var frames = 0
@@ -12,14 +16,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.send = { [self] in phone?.send($0) }
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 360, height: 800),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
         window.title = "Connecting…"
         window.contentView = view
         window.makeFirstResponder(view)
         window.delegate = self
         window.isReleasedWhenClosed = false
+        // No border, but still the shadow, the corners and the resizing of a normal window. The hidden
+        // title bar must not take the touches at the top of the phone, nor move the window.
+        window.standardWindowButton(.closeButton)?.superview?.superview?.isHidden = true
+        window.isMovable = false
         window.center()
+        placed = window.setFrameUsingName(Self.frameName)
+        titleBar = TitleBar(above: window)
         window.makeKeyAndOrderFront(nil)
+        titleBar.show()
         NSApp.activate()
         connect()
         if CommandLine.arguments.contains("--stats") { startStats() }
@@ -33,9 +45,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let accepted = DispatchQueue.main.sync {
                     self.phone = phone
                     window.title = phone.name
+                    titleBar.pinned = false
                     return !stopping
                 }
-                if accepted { readVideo(from: phone) } else { phone.stop() }
+                if accepted {
+                    phone.watchScreen { awake in
+                        if self.phone === phone { self.view.asleep = !awake }
+                    }
+                    readVideo(from: phone)
+                } else {
+                    phone.stop()
+                }
                 DispatchQueue.main.async { self.disconnected("The connection to the phone was lost.") }
             } catch {
                 DispatchQueue.main.async { self.disconnected(error.localizedDescription) }
@@ -68,27 +88,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func fitWindow(_ video: NSSize) {
-        let claude = claudeWindowFrame()
-        let claudeScreen = claude.flatMap { claude in
-            NSScreen.screens.first { $0.frame.contains(NSPoint(x: claude.midX, y: claude.midY)) }
-        }
-        guard let screen = claudeScreen ?? window.screen ?? NSScreen.main else { return }
-        let available = window.contentRect(forFrameRect: screen.visibleFrame).size
-        let scale = min(available.width * 0.9 / video.width, available.height * 0.9 / video.height, 1)
+        guard let screen = window.screen ?? NSScreen.main else { return }
+        let current = placed && window.screen != nil ? window.frame : nil
         window.contentAspectRatio = video
-        window.setContentSize(NSSize(width: video.width * scale, height: video.height * scale))
-        if let claude {
-            window.setFrameOrigin(origin(for: window.frame.size, beside: claude, in: screen.visibleFrame))
-        } else {
-            window.center()
-        }
+        window.setFrame(windowFrame(for: video, current: current, in: screen.visibleFrame), display: true)
+        placed = true
+        window.setFrameAutosaveName(Self.frameName) // from now on, macOS remembers every change
     }
 
     private func disconnected(_ message: String) {
         guard !stopping else { return }
         phone?.stop()
         phone = nil
-        window.title = "AndroidView"
+        view.asleep = false
+        window.title = "Paranza"
+        titleBar.pinned = true
         let alert = NSAlert()
         alert.messageText = message
         alert.addButton(withTitle: "Try Again")
@@ -100,6 +114,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             NSApp.terminate(nil)
         }
     }
+
+    func windowWillClose(_ notification: Notification) { titleBar.hide() }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
@@ -132,7 +148,7 @@ if CommandLine.arguments.contains("--self-test") {
 let menu = NSMenu()
 let appItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
 appItem.submenu = NSMenu()
-appItem.submenu!.addItem(withTitle: "Quit AndroidView", action: #selector(NSApplication.terminate), keyEquivalent: "q")
+appItem.submenu!.addItem(withTitle: "Quit Paranza", action: #selector(NSApplication.terminate), keyEquivalent: "q")
 let editItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
 editItem.submenu = NSMenu(title: "Edit")
 editItem.submenu!.addItem(withTitle: "Paste to Phone", action: #selector(PhoneView.paste), keyEquivalent: "v")

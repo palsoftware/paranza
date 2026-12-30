@@ -1,7 +1,10 @@
-# AndroidView
+# Paranza
 
 A native Mac app to see and use your Android phone, as natural as holding it in your
 hand. Read the [manifesto](MANIFESTO.md) for where this is going.
+
+A *paranza* is a pair of Neapolitan fishing boats pulling one net together: two hulls, one
+catch. Here they are your phone and your Mac.
 
 > **Status: early prototype.** It works, but it has only been tested on one phone
 > (Android 16) and one Apple silicon Mac.
@@ -11,6 +14,9 @@ hand. Read the [manifesto](MANIFESTO.md) for where this is going.
 - Live screen, decoded in hardware by macOS
 - Click to tap, click and drag to swipe, right-click to go back
 - Two fingers on the trackpad act as one finger on the phone, edge gestures included
+- No window border: move the pointer to the top of the phone to show the bar which moves,
+  minimizes and closes it. The window reopens where you left it
+- When the phone sleeps, a small octopus keeps its place: click it to wake the phone
 - Typing with your Mac keyboard layout, accents included
 - <kbd>Cmd</kbd>+<kbd>V</kbd> to paste text from the Mac to the phone
 
@@ -33,10 +39,12 @@ code shown by "Pair device with pairing code".
 
 ```bash
 ./make_app.sh
-open AndroidView.app
+open Paranza.app
 ```
 
-Run the self-test with `AndroidView.app/Contents/MacOS/AndroidView --self-test`, and add
+To build it somewhere else, pass the folder: `./make_app.sh ~/Desktop`.
+
+Run the self-test with `Paranza.app/Contents/MacOS/Paranza --self-test`, and add
 `--stats` instead to print the frame rate.
 
 ## How it works
@@ -51,7 +59,9 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `Stream.swift` | Video packets, self-test |
 | `Control.swift` | Messages sent to the phone |
 | `PhoneView.swift` | Video layer, mouse, trackpad and keyboard |
-| `Placement.swift` | Opens the window next to the Claude app, if it is running |
+| `Mascot.swift` | The octopus shown while the phone sleeps |
+| `Placement.swift` | Size and position of the window |
+| `TitleBar.swift` | The bar which appears above the phone |
 
 The client and the server must have the same version. To update the server, replace
 `Resources/scrcpy-server`, change `serverVersion` in `Phone.swift`, and check the protocol
@@ -67,5 +77,5 @@ and turn debugging off when you don't need it.
 [Apache License 2.0](LICENSE). `Resources/scrcpy-server` is part of scrcpy, copyright
 Genymobile and Romain Vimont, under the [same license](Resources/LICENSE-scrcpy).
 
-AndroidView is not affiliated with Google, Genymobile or the scrcpy project. Android is a
+Paranza is not affiliated with Google, Genymobile or the scrcpy project. Android is a
 trademark of Google LLC.

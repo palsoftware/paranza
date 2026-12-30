@@ -12,16 +12,20 @@ final class Phone {
     private static let serverPath = "/data/local/tmp/scrcpy-server.jar"
 
     let name: String
+    private let serial: String
     private let socket: Int32
     private let controlSocket: Int32
     // Never block the main thread on the network
     private let sender = DispatchQueue(label: "control")
     private let server: Process
+    private var screenLog: Process? // keeps its output open
+    private let alive = Pipe() // closed by macOS even if the app crashes
 
     /// Blocking, must not be called from the main thread
     init(serverFile: URL) throws {
         try Adb.start()
         let serial = try Adb.findDevice()
+        self.serial = serial
         try Adb.run("-s", serial, "push", serverFile.path, Self.serverPath)
 
         let id = String(format: "%08x", UInt32.random(in: 0...0x7fff_ffff))
@@ -32,7 +36,8 @@ final class Phone {
         server = try Adb.launch(
             "-s", serial, "shell", "CLASSPATH=\(Self.serverPath)", "app_process", "/",
             "com.genymobile.scrcpy.Server", Self.serverVersion, "scid=\(id)", "log_level=info",
-            "tunnel_forward=true", "audio=false", "clipboard_autosync=false")
+            "tunnel_forward=true", "audio=false", "clipboard_autosync=false",
+            "power_on=false") // waking the phone is up to the user
         do {
             socket = try Self.connectToServer(port: port, server: server)
         } catch {
@@ -100,6 +105,30 @@ final class Phone {
         shutdown(socket, SHUT_RDWR)
         shutdown(controlSocket, SHUT_RDWR)
         server.terminate()
+        try? alive.fileHandleForWriting.close() // ends the screen log on the phone too
+    }
+
+    /// Follow the screen going on and off, from Android's event log: the server does not tell
+    func watchScreen(_ onChange: @escaping (_ awake: Bool) -> Void) {
+        let pipe = Pipe()
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil }
+            // If the log ends, never leave the mascot over a screen which may be on
+            let awake = data.isEmpty ? true : Self.isAwake(log: String(decoding: data, as: UTF8.self))
+            if let awake { DispatchQueue.main.async { onChange(awake) } }
+        }
+        // The past events come first, and the last one is the current state. After a long sleep
+        // there may be none left, so ask for the state too.
+        // adb does not notice a crash of the app, but its input ends: then "cat" returns
+        screenLog = try? Adb.launch(
+            "-s", serial, "shell", "dumpsys deviceidle get screen; logcat -b events -v raw -s screen_toggled & cat; kill $!",
+            input: alive, output: pipe)
+    }
+
+    static func isAwake(log: String) -> Bool? {
+        let states = ["1": true, "true": true, "0": false, "false": false]
+        return log.split(whereSeparator: \.isNewline).compactMap { states[String($0)] }.last
     }
 
     private static func connect(port: UInt16) -> Int32? {
@@ -185,9 +214,12 @@ enum Adb {
     }
 
     @discardableResult
-    static func launch(_ arguments: String...) throws -> Process {
+    static func launch(
+        _ arguments: String..., input: Any = FileHandle.nullDevice, output: Any = FileHandle.standardError
+    ) throws -> Process {
         let process = makeProcess(arguments)
-        process.standardOutput = FileHandle.standardError
+        process.standardInput = input
+        process.standardOutput = output
         process.standardError = FileHandle.standardError
         try process.run()
         return process

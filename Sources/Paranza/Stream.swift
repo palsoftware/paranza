@@ -156,6 +156,11 @@ func selfTest() {
         3, 0, 0, 1, 4, 0, 0, 4, 2, 4, 0x38, 7, 0x80, 0x7f, 0xff, 0x80, 0, 0, 0, 0, 0,
     ])
     check(.backOrScreenOn(.up), [4, 1])
+
+    precondition(Phone.isAwake(log: "0\n1\n0\n") == false && Phone.isAwake(log: "0\n1\n") == true)
+    precondition(Phone.isAwake(log: "--------- beginning of events\n") == nil)
+    precondition(Phone.isAwake(log: "false\n") == false && Phone.isAwake(log: "false\n0\n1\n") == true)
+    precondition(MascotLayer.frames.count == 20)
     check(.paste("ab"), [9, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0x61, 0x62])
 
     func isPasted(_ text: String) -> Bool {
@@ -166,12 +171,14 @@ func selfTest() {
     precondition(isPasted("€") && isPasted("👍") && isPasted("ç") && isPasted(String(repeating: "a", count: 301)))
 
     let screen = NSRect(x: 0, y: 0, width: 1728, height: 1079)
-    let phone = NSSize(width: 426, height: 974)
-    func place(_ x: Double, _ width: Double) -> NSPoint {
-        origin(for: phone, beside: NSRect(x: x, y: 32, width: width, height: 1016), in: screen)
-    }
-    precondition(place(0, 911) == NSPoint(x: 919, y: 74), "right")
-    precondition(place(800, 928) == NSPoint(x: 366, y: 74), "left")
-    precondition(place(0, 1728) == NSPoint(x: 1302, y: 74), "full width: overlap, on the screen")
+    let (portrait, landscape) = (NSSize(width: 1220, height: 2712), NSSize(width: 2712, height: 1220))
+    let first = windowFrame(for: portrait, current: nil, in: screen)
+    precondition(first.height == 971 && abs(first.midX - screen.midX) <= 1, "first time: large and centered")
+    let moved = NSRect(x: -50, y: 20, width: 360, height: 800)
+    precondition(windowFrame(for: portrait, current: moved, in: screen) == moved, "stays where it was left")
+    let turned = windowFrame(for: landscape, current: first, in: screen)
+    precondition(turned.width == 971 && turned.height == 437 && abs(turned.midY - first.midY) <= 1, "rotation")
+    precondition(windowFrame(for: portrait, current: turned, in: screen).size == first.size, "and back")
+    precondition(screen.contains(windowFrame(for: landscape, current: moved, in: screen)), "never turned out of the screen")
     print("Self-test OK")
 }

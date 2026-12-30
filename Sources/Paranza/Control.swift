@@ -26,6 +26,9 @@ enum ControlMessage {
     /// Set the phone clipboard, then paste it
     case paste(String)
 
+    /// Turns the screen on, and does nothing if it is already on (KEYCODE_WAKEUP)
+    static let wakeUp: [ControlMessage] = [.key(.down, code: 224, meta: 0), .key(.up, code: 224, meta: 0)]
+
     // Limits of the server
     static let maxTextLength = 300
     static let maxPasteLength = (1 << 18) - 14

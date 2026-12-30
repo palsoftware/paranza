@@ -17,6 +17,19 @@ final class PhoneView: NSView, NSTextInputClient {
         var point: VideoPoint { VideoPoint(x: Int(x), y: Int(y)) }
     }
 
+    /// The screen of the phone is off: the mascot invites to click, and a click wakes it up
+    var asleep = false {
+        didSet {
+            guard asleep != oldValue else { return }
+            mascot.isHidden = !asleep
+            if asleep { mascot.start() } else { mascot.stop() }
+            setAccessibilityElement(asleep)
+            setAccessibilityRole(asleep ? .button : nil)
+            setAccessibilityLabel(asleep ? "Wake the phone" : nil)
+        }
+    }
+    private let mascot = MascotLayer()
+
     private var touching = false
     private var swipe: Swipe?
     private var pendingSwipe: CGVector? // movement before the finger touches the screen
@@ -28,13 +41,34 @@ final class PhoneView: NSView, NSTextInputClient {
         wantsLayer = true
         videoLayer.backgroundColor = .black
         videoLayer.videoGravity = .resizeAspect
+        mascot.isHidden = true
+        videoLayer.addSublayer(mascot)
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true) // follow the window without any lag
+        mascot.frame = bounds
+        CATransaction.commit()
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var acceptsFirstResponder: Bool { true }
 
+    private func wakeUp() { ControlMessage.wakeUp.forEach(send) }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard asleep else { return false }
+        wakeUp()
+        return true
+    }
+
     // MARK: Mouse and trackpad
+
+    // One click is enough to wake the phone, even from another app
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { asleep }
 
     /// Position in the video, clamped to its edges, and whether the event was inside
     private func locate(_ event: NSEvent) -> (point: VideoPoint, size: VideoSize, inside: Bool)? {
@@ -50,6 +84,7 @@ final class PhoneView: NSView, NSTextInputClient {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if asleep { return wakeUp() }
         guard let (point, size, inside) = locate(event), inside else { return }
         touching = true
         send(.touch(.down, point, size))
@@ -157,6 +192,7 @@ final class PhoneView: NSView, NSTextInputClient {
     ]
 
     override func keyDown(with event: NSEvent) {
+        if asleep { return wakeUp() } // never type on a screen that nobody sees
         if markedText.isEmpty, let code = androidKey(for: event) {
             let meta = Self.meta(event.modifierFlags)
             send(.key(.down, code: code, meta: meta))

@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "AndroidView",
+    name: "Paranza",
     platforms: [.macOS("14.4")],
-    targets: [.executableTarget(name: "AndroidView")]
+    targets: [.executableTarget(name: "Paranza")]
 )
