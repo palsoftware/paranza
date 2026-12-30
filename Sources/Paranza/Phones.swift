@@ -1,0 +1,407 @@
+// Adapted from DroidMirroring (https://github.com/matyle/droidMirroring-mac), and changed for Paranza.
+// Copyright 2026 matyle and macDros contributors. Licensed under the Apache License, Version 2.0.
+
+import AppKit
+
+/// The phones around this Mac: finds them, pairs them, connects them again, and sends them files
+@MainActor
+final class Phones: ObservableObject {
+    static let shared = Phones()
+
+    struct Notice: Equatable {
+        enum Level { case info, working, success, warning, error }
+        let level: Level
+        let title: String
+        let detail: String
+        init(_ level: Level, _ title: String, _ detail: String) { (self.level, self.title, self.detail) = (level, title, detail) }
+    }
+
+    enum Pairing: String, CaseIterable, Identifiable {
+        case nearby = "Nearby", qr = "QR code", code = "Pairing code", manual = "IP address"
+        var id: Self { self }
+    }
+
+    @Published private(set) var devices: [Device] = []
+    @Published private(set) var endpoints: [WirelessEndpoint] = []
+    @Published private(set) var problem: String? // of adb
+    @Published private(set) var denied = false // macOS keeps Paranza out of the local network
+    @Published private(set) var searching = true
+    @Published private(set) var busy = false // pairing, or connecting
+    @Published private(set) var pairedHost: String? // paired, but its port is unknown: the user has to write it
+    @Published var notice: Notice?
+    @Published var transfer: Notice?
+    @Published var pairing: Pairing? // the sheet
+    @Published var opened: String? // the phoneID of the phone in the window
+    @Published var chosen: String? // in the home, when there are several
+    @Published var dropping: NSWindow? // where the user is about to drop files
+
+    /// Show a phone in its window
+    var open: @MainActor (Device) -> Void = { _ in }
+    /// The phone opens by itself only once, or it would come back after the user has closed it
+    var mayOpenAlone = true
+
+    static let reconnectsKey = "wirelessReconnect", opensAloneKey = "openPhoneAlone"
+    private let defaults = UserDefaults.standard
+    private var reconnects: Bool { defaults.object(forKey: Self.reconnectsKey) as? Bool ?? true }
+    private var opensAlone: Bool { defaults.object(forKey: Self.opensAloneKey) as? Bool ?? true }
+
+    private let browser = WirelessBrowser()
+    private var all: [Device] = [] // devices has each phone only once for each link
+    private var action: Task<Void, Never>?
+    private var retry: Task<Void, Never>?
+    private var target: WirelessEndpoint?
+    private var suspended = Set<String>() // disconnected by the user
+    private var attempts: [String: Int] = [:]
+
+    var online: [Device] { devices.filter { $0.state == .online } }
+    var current: Device? { online.first { $0.id == chosen } ?? online.first }
+    var connections: [WirelessEndpoint] { endpoints.filter { $0.kind == .connect } }
+    var candidates: [WirelessEndpoint] { endpoints.filter { $0.kind == .pairing } }
+
+    func device(_ endpoint: WirelessEndpoint) -> Device? {
+        guard let device = all.first(where: { $0.state == .online && endpoint.matches($0) }) else { return nil }
+        return online.first { $0.phoneID == device.phoneID && $0.wireless }
+    }
+
+    func address(_ device: Device) -> String { connections.first { $0.matches(device) }?.address ?? device.id }
+
+    // MARK: Finding
+
+    func start() {
+        browser.changed = { [weak self] in self?.update(endpoints: $0) }
+        browser.denied = { [weak self] in self?.denied = $0 }
+        Device.watch { devices, problem in
+            MainActor.assumeIsolated { Phones.shared.update(devices, problem) }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Phones.shared.refresh() }
+        }
+        refresh()
+    }
+
+    func refresh() {
+        guard !busy else { return }
+        (notice, pairedHost, attempts, searching) = (nil, nil, [:], true)
+        update(endpoints: [])
+        browser.restart()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.searching = false }
+    }
+
+    private func update(endpoints: [WirelessEndpoint]) {
+        guard endpoints != self.endpoints else { return }
+        self.endpoints = endpoints
+        attempts = attempts.filter { address, _ in endpoints.contains { $0.address == address } }
+        rememberServices()
+        schedule()
+    }
+
+    private func update(_ list: [Device], _ problem: String?) {
+        let wasOnline = !online.isEmpty
+        (all, self.problem) = (list, problem)
+        // adb may have the same phone twice, by address and by name: keep the one already chosen
+        var chosen: [String: String] = [:]
+        for device in list where device.state == .online && device.wireless {
+            if chosen[device.phoneID] == nil || online.contains(where: { $0.id == device.id }) {
+                chosen[device.phoneID] = device.id
+            }
+        }
+        devices = list.filter { !$0.wireless || $0.state != .online || chosen[$0.phoneID] == $0.id }
+        rememberServices()
+        if !busy, !online.isEmpty, !wasOnline || notice?.level == .error { (notice, pairedHost, attempts) = (nil, nil, [:]) }
+        schedule()
+        if opensAlone, mayOpenAlone, opened == nil, !busy {
+            let last = defaults.string(forKey: "lastPhone")
+            if let device = online.first(where: { $0.phoneID == last }) ?? online.first { open(device) }
+        }
+    }
+
+    // MARK: Connecting again
+
+    /// Only the phones which adb has really accepted. By name, never by address: the router may have
+    /// given it to another one.
+    private var known: Set<String> {
+        get { Set(defaults.stringArray(forKey: "wirelessPhones") ?? []) }
+        set { if newValue != known { defaults.set(newValue.sorted(), forKey: "wirelessPhones") } }
+    }
+    func isKnown(_ endpoint: WirelessEndpoint) -> Bool { known.contains(endpoint.id) }
+
+    private func rememberServices() {
+        let accepted = connections.filter { endpoint in all.contains { $0.state == .online && endpoint.matches($0) } }
+        known.formUnion(accepted.map(\.id))
+    }
+
+    private var next: WirelessEndpoint? {
+        guard reconnects, !busy, online.isEmpty else { return nil }
+        return connections
+            .filter { endpoint in
+                isKnown(endpoint) && !suspended.contains(endpoint.id)
+                    && !devices.contains { $0.state == .unauthorized && endpoint.matches($0) }
+            }
+            .min { attempts[$0.address, default: 0] < attempts[$1.address, default: 0] }
+    }
+
+    /// Also after a change of the setting
+    func schedule() {
+        retry?.cancel()
+        guard let endpoint = next else { return }
+        let delay = [1, 5, 15, 45][min(attempts[endpoint.address, default: 0], 3)]
+        retry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, self.next == endpoint else { return }
+            self.attempts[endpoint.address, default: 0] += 1
+            self.connect(endpoint, alone: true)
+        }
+    }
+
+    /// Until the user connects it again
+    func disconnect(_ device: Device) {
+        let same = all.filter { $0.wireless && $0.phoneID == device.phoneID }
+        suspended.formUnion(connections.filter { endpoint in same.contains(where: endpoint.matches) }.map(\.id))
+        retry?.cancel()
+        DispatchQueue.global().async { for device in same { _ = try? Adb.run("disconnect", device.id) } }
+        notice = Notice(.info, "\(device.name) is disconnected", "Choose it in Wireless Phones to connect it again.")
+    }
+
+    // MARK: Pairing and connecting
+
+    func clearNotice() { if !busy { (notice, pairedHost) = (nil, nil) } }
+
+    func cancel() {
+        if let target { suspended.insert(target.id) }
+        action?.cancel()
+        (action, target, busy) = (nil, nil, false)
+        notice = Notice(.info, "Stopped", "Choose a phone to try again.")
+    }
+
+    func pair(_ endpoint: WirelessEndpoint, code: String) { perform(endpoint, code: code, alone: false) }
+
+    func connect(_ endpoint: WirelessEndpoint, alone: Bool = false) {
+        // The user may have written the address of a phone already found
+        perform(connections.first { $0.address == endpoint.address } ?? endpoint, code: nil, alone: alone)
+    }
+
+    nonisolated static func guid(_ answer: String) -> String? {
+        guard let start = answer.range(of: "guid=")?.upperBound else { return nil }
+        let guid = answer[start...].prefix { !$0.isWhitespace && $0 != "]" }
+        return guid.isEmpty ? nil : String(guid)
+    }
+
+    private func perform(_ endpoint: WirelessEndpoint, code: String?, alone: Bool) {
+        guard !busy else { return }
+        retry?.cancel()
+        if !alone { suspended.remove(endpoint.id) }
+        (busy, pairedHost, target) = (true, nil, endpoint)
+        notice = Notice(.working, code == nil ? "Connecting…" : "Pairing…", endpoint.address)
+        action = Task { [weak self] in
+            guard let self else { return }
+            var paired = false
+            do {
+                var destination: WirelessEndpoint? = endpoint
+                if let code {
+                    // The code is an input: the arguments are visible to every other app
+                    let (done, text) = try await Self.ask(["pair", endpoint.address], input: code)
+                    try Task.checkCancellation()
+                    guard done, text.contains("Successfully paired") else { throw PhoneError(Self.reason(text, pairing: true)) }
+                    paired = true
+                    let guid = Self.guid(text)
+                    if let guid { self.known.insert("\(guid).\(WirelessEndpoint.Kind.connect.rawValue)") }
+                    self.notice = Notice(.working, "Paired. Looking for the phone…", "Keep Wireless debugging on.")
+                    destination = nil
+                    for _ in 0..<40 where destination == nil {
+                        // adb may connect by itself
+                        if let guid, let device = self.online.first(where: { $0.id.hasPrefix(guid + ".") }) { return self.finish(device, alone) }
+                        destination = WirelessEndpoint.connection(afterPairing: endpoint.host, guid: guid, in: self.connections)
+                        if destination == nil { try await Task.sleep(for: .milliseconds(200)) }
+                    }
+                }
+                guard let destination else {
+                    self.stopped(Notice(.warning, "Paired, but not connected", "Write the port shown at the top of the Wireless debugging page. The code is not needed anymore."))
+                    self.pairedHost = endpoint.host
+                    return
+                }
+                self.target = destination
+                if let device = self.device(destination) { return self.finish(device, alone) }
+                self.notice = Notice(.working, "Connecting…", destination.address)
+                let (_, text) = try await Self.ask(["connect", destination.address])
+                try Task.checkCancellation()
+                // adb says "failed" with a success code too
+                guard text.contains("connected to ") else { throw PhoneError(Self.reason(text, pairing: false)) }
+                for _ in 0..<25 {
+                    if let device = self.device(destination) { return self.finish(device, alone) }
+                    if self.devices.contains(where: { $0.state == .unauthorized && destination.matches($0) }) {
+                        throw PhoneError("The phone does not trust this Mac. Unlock it and allow debugging, or pair it again.")
+                    }
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+                throw PhoneError(Self.reason("timeout", pairing: false))
+            } catch {
+                guard !Task.isCancelled else { return }
+                if let target = self.target, let device = self.device(target) { return self.finish(device, alone) }
+                let title = code == nil || paired ? "Could not connect" : "Could not pair"
+                self.stopped(Notice(.error, title, error.localizedDescription))
+                if paired { self.pairedHost = endpoint.host }
+            }
+        }
+    }
+
+    private func stopped(_ notice: Notice) {
+        (busy, action, target, self.notice) = (false, nil, nil, notice)
+        schedule()
+    }
+
+    private func finish(_ device: Device, _ alone: Bool) {
+        attempts = [:]
+        stopped(Notice(.success, "\(device.name) is connected", address(device)))
+        if opensAlone, opened == nil, !alone || mayOpenAlone { open(device) }
+    }
+
+    private static func reason(_ text: String, pairing: Bool) -> String {
+        let port = pairing ? "the port in the window with the code" : "the port at the top of the Wireless debugging page"
+        let text = text.lowercased()
+        func has(_ words: String...) -> Bool { words.contains(where: text.contains) }
+        if has("no route", "unreachable", "not permitted") {
+            return "The phone cannot be reached. Check the Wi-Fi, any VPN, and Local Network in the privacy settings of the Mac."
+        }
+        if has("refused") { return "The phone refuses the connection. Check that Wireless debugging is on, and \(port)." }
+        if has("timed out", "timeout") || text.isEmpty { return "The phone does not answer. Check that both are on the same Wi-Fi network, and \(port)." }
+        if has("wrong password", "invalid pairing") { return "The code is wrong or too old. Open a new one on the phone." }
+        if has("authenticate", "not authorized") { return "The phone does not know this Mac. Pair it first." }
+        if pairing { return "Keep the window with the code open on the phone, and check the code and its port." }
+        return String(text.suffix(180))
+    }
+
+    // MARK: Files
+
+    private var queue: [(file: URL, phoneID: String)] = []
+    private var total = 0, sending = false, failures: [String] = []
+    /// For the files of the other apps, and for the folders to change. Emptied when all is sent.
+    private let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("Paranza-\(UUID().uuidString)")
+    private var awaited = 0 // files which another app has yet to write
+
+    var isSending: Bool { transfer?.level == .working }
+
+    /// Apps are installed, the rest goes to a folder in the downloads of the phone. More files can be added meanwhile.
+    func send(_ files: [URL], to device: Device) {
+        guard !files.isEmpty else { return }
+        queue += files.map { ($0, device.phoneID) }
+        total += files.count
+        guard !sending else { return }
+        sending = true
+        Task { await sendAll() }
+    }
+
+    /// Photos and Mail write their files only once they are dropped
+    func send(_ promises: [NSFilePromiseReceiver], to device: Device) {
+        let folder = temporary.appendingPathComponent(UUID().uuidString)
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
+            transfer = Notice(.error, "Not everything arrived", error.localizedDescription)
+            return
+        }
+        for promise in promises {
+            awaited += promise.fileNames.isEmpty ? 1 : promise.fileNames.count
+            if !isSending { transfer = Notice(.working, "Getting the files…", "") }
+            promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: .main) { file, error in
+                MainActor.assumeIsolated {
+                    let phones = Phones.shared
+                    phones.awaited = max(phones.awaited - 1, 0)
+                    if let error {
+                        phones.failures.append("\(file.lastPathComponent): \(error.localizedDescription)")
+                        if !phones.sending { phones.finishSending() }
+                    } else {
+                        phones.send([file], to: device)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sendAll() async {
+        var sent = 0
+        while !queue.isEmpty {
+            let (file, phoneID) = queue.removeFirst()
+            sent += 1
+            do { try await send(file, to: phoneID, count: "\(sent) of \(total)") } catch {
+                failures.append("\(file.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        finishSending()
+    }
+
+    private func finishSending() {
+        if failures.isEmpty {
+            transfer = Notice(.success, total == 1 ? "The file is on the phone" : "\(total) files are on the phone", "")
+        } else {
+            let more = failures.count > 1 ? " And \(failures.count - 1) more." : ""
+            transfer = Notice(.error, "Not everything arrived", failures[0] + more)
+        }
+        (total, sending, failures) = (0, false, [])
+        if awaited == 0 { try? FileManager.default.removeItem(at: temporary) }
+    }
+
+    private func send(_ file: URL, to phoneID: String, count: String) async throws {
+        let app = file.pathExtension.lowercased() == "apk"
+        let title = (app ? "Installing " : "Sending ") + file.lastPathComponent + "…"
+        var reason = ""
+        for attempt in 0..<2 { // again if the connection was lost: over Wi-Fi it happens
+            transfer = Notice(.working, title, count)
+            guard let device = await waitFor(phoneID) else { throw PhoneError("The phone is not connected anymore.") }
+            let phone = ["-s", device.id]
+            let result: (done: Bool, text: String)
+            if app {
+                result = try await Self.ask(phone + ["install", "-r", file.path], timeout: nil)
+            } else {
+                let temporary = temporary
+                var isFolder: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isFolder) else { throw PhoneError("It is not there anymore.") }
+                let folder = isFolder.boolValue
+                let source = folder ? try await Task.detached { try PhoneFile.acceptable(file, copyIn: temporary) }.value : file
+                // Never over a file of the phone: like the Finder, add a number
+                let list = try await Self.ask(phone + ["shell", "mkdir -p \(PhoneFile.folder) && ls -1a \(PhoneFile.folder)"])
+                let taken = Set(list.text.split(separator: "\n").map { $0.lowercased() })
+                if list.done {
+                    let path = PhoneFile.folder + PhoneFile.name(file.lastPathComponent, taken: taken)
+                    result = try await Self.ask(phone + ["push", source.path, path], timeout: nil)
+                    if result.done, folder { _ = try? await Self.ask(phone + ["shell", "mkdir -p " + PhoneFile.quoted(path)]) } // adb skips an empty one
+                    // It was not there before: what is there now is only a part of it
+                    if !result.done, let device = await waitFor(phoneID) {
+                        _ = try? await Self.ask(["-s", device.id, "shell", "rm -rf " + PhoneFile.quoted(path)])
+                    }
+                } else {
+                    result = list
+                }
+            }
+            if result.done { return }
+            reason = result.text
+            let lost = ["eof", "closed", "offline", "reset", "broken pipe", "no devices", "' not found"].contains(where: reason.lowercased().contains)
+            if attempt == 1 || !lost { break }
+        }
+        throw PhoneError(Self.reason(notSent: reason))
+    }
+
+    /// Wi-Fi may need some seconds to come back
+    private func waitFor(_ phoneID: String) async -> Device? {
+        for _ in 0..<40 {
+            if let device = online.first(where: { $0.phoneID == phoneID }) { return device }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return nil
+    }
+
+    nonisolated static func reason(notSent text: String) -> String {
+        if text.contains("No space left") || text.contains("INSUFFICIENT_STORAGE") { return "The phone is full." }
+        if text.contains("USER_RESTRICTED") { return "The phone did not allow it. On a Xiaomi, turn on Install via USB in the developer options." }
+        if text.contains("UPDATE_INCOMPATIBLE") { return "The phone has the same app from another author. Remove that one first." }
+        if text.contains("PARSE_FAILED") { return "This is not an app which the phone can install." }
+        if text.contains("VERSION_DOWNGRADE") { return "The phone has a newer version of this app." }
+        let lines = text.split(separator: "\n") // sometimes with a long trace after the reason
+        return String(lines.first { $0.contains("fail") } ?? lines.last ?? "adb gave no reason")
+    }
+
+    private nonisolated static func ask(_ arguments: [String], input: String? = nil, timeout: Double? = 20) async throws -> (done: Bool, text: String) {
+        try await withCheckedThrowingContinuation { answer in
+            DispatchQueue.global(qos: .userInitiated).async {
+                answer.resume(with: Result { try Adb.ask(arguments, input: input, timeout: timeout) })
+            }
+        }
+    }
+}

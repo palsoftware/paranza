@@ -12,6 +12,16 @@ mkdir -p "$app/MacOS" "$app/Resources"
 rm -f "$app/MacOS/Paranza" # unlink first: overwriting would crash a running instance
 cp .build/release/Paranza "$app/MacOS/"
 cp Resources/* "$app/Resources/"
+# adb goes inside the app, so whoever uses it has nothing else to install
+adb="${ADB:-$(PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/Library/Android/sdk/platform-tools" command -v adb || true)}"
+if [ -n "$adb" ]; then
+    adb="$(realpath "$adb")"
+    rm -f "$app/Resources/adb" # as above: its server may be running
+    cp "$adb" "$app/Resources/adb"
+    cp "$(dirname "$adb")/NOTICE.txt" "$app/Resources/LICENSE-adb"
+else
+    echo "adb not found: the app will need the one of the Mac where it runs" >&2
+fi
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,6 +34,11 @@ cat > "$app/Info.plist" <<'PLIST'
     <key>LSMinimumSystemVersion</key><string>14.4</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSLocalNetworkUsageDescription</key><string>Used to find your phone on the Wi-Fi network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_adb-tls-connect._tcp</string>
+        <string>_adb-tls-pairing._tcp</string>
+    </array>
 </dict>
 </plist>
 PLIST

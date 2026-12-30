@@ -77,13 +77,18 @@ final class TitleBar: NSWindow {
             target: nil, action: #selector(AppDelegate.showSettings)) // found through the app delegate
         settings.isBordered = false
         settings.toolTip = "Settings"
+        let phones = NSButton(
+            image: NSImage(systemSymbolName: "house", accessibilityDescription: "Your phones")!,
+            target: nil, action: #selector(AppDelegate.showPhones))
+        phones.isBordered = false
+        phones.toolTip = "Your phones (⌘0)"
         display.isBordered = false
         keys.isBordered = false
         audio.isBordered = false
         showAudioCapture(AudioCapture.enabled)
         showKeyShortcuts(KeyShortcuts<NSEvent>.enabled)
         defer { displayOff = nil } // in a defer, to also set the icon
-        for view in [close, minimize, title, keys, audio, display, settings] {
+        for view in [close, minimize, phones, title, keys, audio, display, settings] {
             view.translatesAutoresizingMaskIntoConstraints = false
             bar.addSubview(view)
             view.centerYAnchor.constraint(equalTo: bar.centerYAnchor).isActive = true
@@ -95,13 +100,14 @@ final class TitleBar: NSWindow {
         NSLayoutConstraint.activate([
             close.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
             minimize.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 6),
+            phones.leadingAnchor.constraint(equalTo: minimize.trailingAnchor, constant: 10),
             settings.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
             display.trailingAnchor.constraint(equalTo: settings.leadingAnchor, constant: -10),
             audio.trailingAnchor.constraint(equalTo: display.leadingAnchor, constant: -10),
             keys.trailingAnchor.constraint(equalTo: audio.leadingAnchor, constant: -10),
             title.trailingAnchor.constraint(lessThanOrEqualTo: keys.leadingAnchor, constant: -8),
             centered,
-            title.leadingAnchor.constraint(greaterThanOrEqualTo: minimize.trailingAnchor, constant: 8),
+            title.leadingAnchor.constraint(greaterThanOrEqualTo: phones.trailingAnchor, constant: 8),
         ])
         NotificationCenter.default.addObserver(
             self, selector: #selector(phoneResized), name: NSWindow.didResizeNotification, object: phoneWindow)

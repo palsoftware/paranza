@@ -1,15 +1,21 @@
 import AppKit
+import Combine
 import CoreMedia
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private let view = PhoneView()
     private static let frameName = "Phone"
 
-    private var window: NSWindow!
+    private var window: DropWindow!
     private var titleBar: TitleBar!
     private var sideBars: [SideBar] = [] // Back on the left, Recents on the right, Home at the bottom
     private lazy var settings = SettingsWindow()
     private var placed = false // by the user, now or the last time
+    private lazy var home = HomeWindow()
+    private lazy var dropNotice = DropNotice()
+    private var dropped: AnyCancellable?
+    private var target: Device? // the phone chosen in the home
+    private var session = 0 // changes when a phone is opened or closed: what was going on for the one before must stop
     private var phone: Phone?
     private var audio: AudioCapture?
     private var lastSerial: String? // once connected: then look for this phone until it is back
@@ -32,10 +38,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         view.touched = { [self] in delayMeter?.touched(at: $0) }
         view.toggleFullScreen = { [self] in toggleFullPhone(nil) }
         view.swipeEnded = { [self] in settings.swipeEnded(speed: $0, length: $1, shortcut: $2) }
-        window = NSWindow(
+        window = DropWindow(
             contentRect: NSRect(x: 0, y: 0, width: 360, height: 800),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered, defer: false)
+        window.receiver = { Phones.shared.online.first { $0.phoneID == Phones.shared.opened } }
+        window.acceptFiles()
         window.title = "Connecting…"
         window.contentView = view
         window.makeFirstResponder(view)
@@ -60,19 +68,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 ControlMessage.home.forEach(view.send)
             },
         ]
-        window.makeKeyAndOrderFront(nil)
-        titleBar.show()
+        Phones.shared.open = { [self] in open($0) }
+        Phones.shared.start()
+        dropped = Phones.shared.objectWillChange.receive(on: DispatchQueue.main).sink { [self] _ in dropNotice.update(over: window) }
         NSApp.activate()
-        connect()
+        // Often the phone is already there: then the home would only flash
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in if target == nil { showPhones(nil) } }
         if CommandLine.arguments.contains("--stats") { startStats() }
     }
 
+    // MARK: The home, and the phone chosen there
+
+    @objc func showPhones(_ sender: Any?) {
+        home.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    @objc func closePhoneWindow(_ sender: Any?) { window.close() }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows, target == nil { showPhones(nil) }
+        return true
+    }
+
+    @MainActor private func open(_ device: Device) {
+        if target?.phoneID != device.phoneID {
+            leavePhone()
+            target = device
+            Phones.shared.opened = device.phoneID
+            Phones.shared.mayOpenAlone = false
+            Phones.shared.notice = nil
+            UserDefaults.standard.set(device.phoneID, forKey: "lastPhone")
+            view.asleep = false
+            window.title = "Connecting…"
+            connect()
+        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        if titleBar.pinned { titleBar.show() }
+        Phones.shared.pairing = nil
+        home.orderOut(nil)
+    }
+
+    @MainActor private func leavePhone() {
+        session += 1
+        phone?.stop()
+        phone = nil
+        (target, lastSerial, delayMeter) = (nil, nil, nil)
+        captureAudio()
+        Phones.shared.opened = nil
+        turn?.end()
+        titleBar.displayOff = nil
+        titleBar.pinned = true
+        sideBars.forEach { $0.hide() }
+        view.videoSize = nil
+        view.videoLayer.sampleBufferRenderer.flush(removingDisplayedImage: true)
+    }
+
     private func connect() {
+        guard let target else { return }
+        let session = session
+        let last = lastSerial ?? target.id
         let serverFile = Bundle.main.resourceURL!.appendingPathComponent("scrcpy-server")
         Thread.detachNewThread { [self] in
             do {
-                let phone = try Phone.connect(serverFile: serverFile, last: lastSerial)
+                let phone = try Phone.connect(serverFile: serverFile, last: last, phoneID: target.phoneID)
                 let accepted = DispatchQueue.main.sync {
+                    guard session == self.session, !stopping else { return false }
                     self.phone = phone
                     lastSerial = phone.serial
                     phone.keepAwake(view.inUse)
@@ -81,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     titleBar.pinned = false
                     sideBars.forEach { $0.show() }
                     titleBar.displayOff = false // the server turns it on again when it ends
-                    return !stopping
+                    return true
                 }
                 if accepted {
                     phone.watchScreen { awake in
@@ -92,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     phone.plugKeyboard()
                     let meter = phone.hasPlayground ? DelayMeter(phone) : nil
                     DispatchQueue.main.async {
+                        guard self.phone === phone else { return }
                         meter?.active = self.view.inUse
                         self.delayMeter = meter
                         self.captureAudio()
@@ -101,9 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 } else {
                     phone.stop()
                 }
-                DispatchQueue.main.async { self.disconnected("The connection to the phone was lost.") }
+                DispatchQueue.main.async { self.disconnected("The connection to the phone was lost.", session) }
             } catch {
-                DispatchQueue.main.async { self.disconnected(error.localizedDescription) }
+                DispatchQueue.main.async { self.disconnected(error.localizedDescription, session) }
             }
         }
     }
@@ -133,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 rotation = phone.rotation()
                 let quarters = quarterTurn(from: old, to: rotation, landscape: width > height)
                 DispatchQueue.main.async {
+                    guard self.phone === phone else { return }
                     let wasLandscape = self.view.videoSize == nil ? nil : self.view.landscape
                     self.view.videoSize = VideoSize(width: width, height: height)
                     let turned = wasLandscape.map { $0 != self.view.landscape } ?? false
@@ -146,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     meter?.frame(captured: captured, shown: time)
                     return CMTime(seconds: time, preferredTimescale: 1_000_000)
                 }) else { continue }
-                DispatchQueue.main.async { self.show(sample) }
+                DispatchQueue.main.async { if self.phone === phone { self.show(sample) } }
             }
         }
     }
@@ -241,29 +305,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         windowDidExitFullScreen(Notification(name: NSWindow.didExitFullScreenNotification))
     }
 
-    private func disconnected(_ message: String) {
-        guard !stopping else { return }
+    @MainActor private func disconnected(_ message: String, _ ended: Int) {
+        guard !stopping, ended == session else { return }
         let lost = phone != nil
         phone?.stop()
         phone = nil
         captureAudio()
         view.asleep = lastSerial != nil // the mascot waits with the user, over an old picture
         // Android turns off Wireless debugging when it changes network, or restarts
-        window.title = lastSerial == nil ? "Paranza" : lost ? "Reconnecting…" : "Is Wireless debugging on?"
+        window.title = lost ? "Reconnecting…" : "Is Wireless debugging on?"
         titleBar.pinned = true
         sideBars.forEach { $0.hide() }
         titleBar.displayOff = nil
-        if lastSerial != nil { return DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.connect() } }
-        let alert = NSAlert()
-        alert.messageText = message
-        alert.addButton(withTitle: "Try Again")
-        alert.addButton(withTitle: "Quit")
-        if alert.runModal() == .alertFirstButtonReturn {
-            window.title = "Connecting…"
-            connect()
-        } else {
-            NSApp.terminate(nil)
+        guard lastSerial != nil else { // never connected
+            window.close()
+            Phones.shared.notice = .init(.error, "The phone did not open", message)
+            return
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if ended == self.session { self.connect() } }
     }
 
     @objc func toggleDisplay(_ sender: Any?) {
@@ -286,18 +345,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         titleBar.showForAWhile()
     }
 
-    @objc func showSettings(_ sender: Any?) { settings.show(beside: window) }
+    @objc func showSettings(_ sender: Any?) { settings.show(beside: window.isVisible ? window : home) }
 
     func windowWillClose(_ notification: Notification) {
-        turn?.orderOut(nil)
+        leavePhone()
+        (fullScreen, canLeaveFullScreen) = (false, false) // it may be closed from the home
+        view.fullScreenButton.setFullScreen(false)
         for child in window.childWindows ?? [] { // the title bar and the fingertip
             window.removeChildWindow(child)
             child.orderOut(nil)
         }
-        settings.close() // the app quits with its last window
+        settings.close()
+        showPhones(nil) // the app quits with its last window
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard Phones.shared.isSending else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Paranza is still sending files to the phone"
+        alert.informativeText = "If you quit now, some of them may not arrive."
+        alert.addButton(withTitle: "Keep Sending")
+        alert.addButton(withTitle: "Quit")
+        if alert.runModal() == .alertSecondButtonReturn { return .terminateNow }
+        if !window.isVisible { showPhones(nil) }
+        return .terminateCancel
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         stopping = true
@@ -330,6 +404,7 @@ let menu = NSMenu()
 let appItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
 appItem.submenu = NSMenu()
 appItem.submenu!.addItem(withTitle: "Settings…", action: #selector(AppDelegate.showSettings), keyEquivalent: ",")
+appItem.submenu!.addItem(withTitle: "Your Phones", action: #selector(AppDelegate.showPhones), keyEquivalent: "0")
 let fullItem = appItem.submenu!.addItem(withTitle: "Toggle Full Screen", action: #selector(AppDelegate.toggleFullPhone), keyEquivalent: "f")
 fullItem.keyEquivalentModifierMask = [.command, .control]
 appItem.submenu!.addItem(withTitle: "Keyboard Shortcuts", action: #selector(AppDelegate.toggleKeyShortcuts), keyEquivalent: "k")

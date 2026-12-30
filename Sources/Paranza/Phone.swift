@@ -34,10 +34,10 @@ final class Phone {
     private var screenOn = false // only once Android has told so
 
     /// Blocking, must not be called from the main thread
-    /// last: the phone to find again, after a lost connection
-    static func connect(serverFile: URL, last: String? = nil) throws -> Phone {
+    /// last: how adb called the phone; phoneID: its own serial, to find it again if adb calls it otherwise
+    static func connect(serverFile: URL, last: String, phoneID: String) throws -> Phone {
         try Adb.start()
-        let serial = try Adb.findDevice(last: last)
+        let serial = try Adb.findDevice(last: last, phoneID: phoneID)
         let media = (try? Adb.run("-s", serial, "shell", "dumpsys", "media.player")) ?? ""
         // The encoder may be there and not work
         if VideoCodec.best(media: media) == .h265, let phone = try? Phone(serial, .h265, serverFile) { return phone }
@@ -299,20 +299,7 @@ final class Phone {
 
     /// Connect to a local socket of the phone, asking the adb server directly: nil if nobody listens
     func open(localSocket name: String) -> Int32? {
-        let port = ProcessInfo.processInfo.environment["ANDROID_ADB_SERVER_PORT"].flatMap(UInt16.init) ?? 5037
-        guard let fd = Self.connect(port: port) else { return nil }
-        var on: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
-        for service in ["host:transport:\(serial)", "localabstract:\(name)"] {
-            let request = Array((String(format: "%04x", service.utf8.count) + service).utf8)
-            guard Darwin.send(fd, request, request.count, 0) == request.count,
-                Self.read(fd, 4) == Array("OKAY".utf8)
-            else {
-                Darwin.close(fd)
-                return nil
-            }
-        }
-        return fd
+        try? Adb.request("host:transport:\(serial)", "localabstract:\(name)")
     }
 
     static func isAwake(log: String) -> Bool? {
@@ -320,7 +307,7 @@ final class Phone {
         return log.split(whereSeparator: \.isNewline).compactMap { states[String($0)] }.last
     }
 
-    private static func connect(port: UInt16) -> Int32? {
+    fileprivate static func connect(port: UInt16) -> Int32? {
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -372,10 +359,10 @@ final class Phone {
 }
 
 enum Adb {
-    /// Homebrew on Apple silicon and on Intel, then Android Studio. Searched every time: the user
-    /// may install it and try again.
+    /// The one inside the app. Without it, Homebrew on Apple silicon and on Intel, then Android Studio.
+    /// Searched every time: the user may install it and try again.
     private static var executable: URL? {
-        let usual = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb", NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb"]
+        let usual = [Bundle.main.bundlePath + "/Contents/Resources/adb", "/opt/homebrew/bin/adb", "/usr/local/bin/adb", NSHomeDirectory() + "/Library/Android/sdk/platform-tools/adb"]
         let paths = ProcessInfo.processInfo.environment["ADB"].map { [$0] } ?? usual
         return paths.first(where: FileManager.default.isExecutableFile).map { URL(fileURLWithPath: $0) }
     }
@@ -385,40 +372,76 @@ enum Adb {
         try launch("start-server").waitUntilExit()
     }
 
-    /// shortcut: takes the first phone, add a picker to support several phones
+    /// Ask the adb server directly, and keep the connection open to read what follows
+    static func request(_ services: String...) throws -> Int32 {
+        let port = ProcessInfo.processInfo.environment["ANDROID_ADB_SERVER_PORT"].flatMap(UInt16.init) ?? 5037
+        guard let fd = Phone.connect(port: port) else { throw PhoneError("adb does not answer.") }
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        for service in services {
+            let request = Array((String(format: "%04x", service.utf8.count) + service).utf8)
+            guard Darwin.send(fd, request, request.count, 0) == request.count,
+                Phone.read(fd, 4) == Array("OKAY".utf8)
+            else {
+                Darwin.close(fd)
+                throw PhoneError("adb refused: \(service)")
+            }
+        }
+        return fd
+    }
+
     /// last: the one to prefer and, over Wi-Fi, to call by name: adb alone may not look for it again
-    static func findDevice(last: String? = nil) throws -> String {
+    static func findDevice(last: String, phoneID: String) throws -> String {
         for attempt in 0..<10 {
             if attempt > 0 { sleep(1) }
-            if let device = choose(from: try run("devices"), last: last) { return device }
-            if let last, last.contains(":") || last.contains("._adb") {
+            let device = choose(from: try run("devices"), last: last) {
+                (try? run("-s", $0, "shell", "getprop", "ro.serialno")) == phoneID
+            }
+            if let device { return device }
+            if last.contains(":") || last.contains("._adb") {
                 _ = try? run("disconnect", last) // it may be there, but offline
                 _ = try? run("connect", last)
             }
         }
-        throw PhoneError("No phone found. Unlock it, turn on Wireless debugging, and check that it is on the same Wi-Fi network as this Mac.")
+        throw PhoneError("The phone does not answer. Unlock it, and check that Wireless debugging is on, on the same Wi-Fi network as this Mac.")
     }
 
-    static func choose(from list: String, last: String?) -> String? {
+    /// isSame: whether it is the same phone, reached in another way. Never another phone.
+    static func choose(from list: String, last: String, isSame: (String) -> Bool) -> String? {
         let lines = list.split(separator: "\n").filter { $0.hasSuffix("\tdevice") }
         let ready = lines.map { String($0.prefix { $0 != "\t" }) }
-        return ready.first { $0 == last } ?? ready.first
+        return ready.first { $0 == last } ?? ready.first(where: isSame)
     }
 
     @discardableResult
     static func run(_ arguments: String...) throws -> String {
+        let (done, text) = try ask(arguments)
+        guard done else { throw PhoneError("adb: \(text)") }
+        return text
+    }
+
+    /// input: for what must stay out of the list of the processes. timeout: nil to wait forever.
+    static func ask(_ arguments: [String], input: String? = nil, timeout: Double? = 20) throws -> (done: Bool, text: String) {
         let pipe = Pipe()
         let process = try makeProcess(arguments)
         process.standardOutput = pipe
         process.standardError = pipe
+        let secret = Pipe()
+        if input != nil { process.standardInput = secret }
         try process.run()
+        if let input {
+            _ = fcntl(secret.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            try? secret.fileHandleForWriting.write(contentsOf: Data((input + "\n").utf8))
+            try? secret.fileHandleForWriting.close()
+        }
         // On a frozen connection it would never end
-        DispatchQueue.global().asyncAfter(deadline: .now() + 20) { if process.isRunning { process.terminate() } }
+        if let timeout {
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if process.isRunning { process.terminate() } }
+        }
         let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw PhoneError("adb: \(output)") }
-        return output
+        return (process.terminationStatus == 0, output)
     }
 
     @discardableResult

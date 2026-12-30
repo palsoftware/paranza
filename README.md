@@ -11,6 +11,13 @@ catch. Here they are your phone and your Mac.
 
 ## What works
 
+- Your phones, in one window: a phone already paired connects by itself over Wi-Fi and opens. Turn
+  this off there, to choose each time. The house in the bar of the phone, or
+  <kbd>Cmd</kbd>+<kbd>0</kbd>, brings you back to them
+- A new phone is paired by scanning a QR code, or with the 6-digit code of Android, or by address
+- Drop files and folders on the phone, or on that window, to send them to `Download/Paranza`; APKs
+  are installed. Nothing on the phone is replaced: a name already there gets a number, and the
+  characters which Android refuses become a dash. If the connection drops, the file is sent again
 - Live screen at the frame rate of the phone, up to 120 fps, decoded in hardware by macOS. A
   short buffer keeps the motion even when the Wi-Fi does not; choose how long in the settings
 - Capture Audio: the sound of the phone plays on the Mac, in time with the picture, and not on the
@@ -56,20 +63,19 @@ catch. Here they are your phone and your Mac.
   <kbd>Backspace</kbd> moves or deletes by word or by line. In general <kbd>Cmd</kbd> is the
   <kbd>Ctrl</kbd> of Android, except for the shortcuts of Paranza itself
 
-Not there yet: pinch to zoom, file transfer,
-choosing between several phones.
+Not there yet: pinch to zoom, two phones open at the same time.
 
 ## Requirements
 
 - macOS 14.4 or later
 - The Swift toolchain (`xcode-select --install`)
-- adb (`brew install --cask android-platform-tools`, or the one of Android Studio). If yours is
-  somewhere else, set `ADB` to its path
+- adb to build (`brew install --cask android-platform-tools`, or the one of Android Studio). If yours
+  is somewhere else, set `ADB` to its path. It is copied into the app, which then needs nothing else
 - An Android phone with USB debugging or Wireless debugging turned on in the
   [developer options](https://developer.android.com/studio/debug/dev-options)
 
-For Wireless debugging, pair the phone once with `adb pair IP:PORT`, using the address and
-code shown by "Pair device with pairing code".
+For Wireless debugging, which needs Android 11, pair the phone once: choose "Pair with a QR Code"
+in Paranza, and "Pair device with QR code" on the phone.
 
 ## Build and run
 
@@ -116,6 +122,13 @@ Everything on the Mac side is written in Swift with system frameworks only.
 
 | File | Role |
 |---|---|
+| `HomeView.swift` | The window with the phones |
+| `PairingView.swift` | The window to pair a phone |
+| `HomeStyle.swift` | The colors and the pieces of these two |
+| `Files.swift` | Files dropped on a window, and their names on the phone |
+| `Phones.swift` | Which phones there are; pairs them, connects them again, sends them files |
+| `Device.swift` | The phones as adb sees them |
+| `Wireless.swift` | Finds the phones on the Wi-Fi network |
 | `Phone.swift` | adb, server startup, sockets |
 | `Stream.swift` | Video packets |
 | `Control.swift` | Messages sent to the phone |
@@ -150,7 +163,11 @@ and turn debugging off when you don't need it.
 
 [Apache License 2.0](LICENSE). `Resources/scrcpy-server` is part of scrcpy, copyright
 Genymobile and Romain Vimont, under the [same license](Resources/LICENSE-scrcpy).
+The home and the pairing are adapted from
+[DroidMirroring](https://github.com/matyle/droidMirroring-mac), copyright 2026 matyle and macDros
+contributors, under the [same license](Resources/LICENSE-droidmirroring); each file taken from it says so.
+The app also contains adb, by the Android Open Source Project, with its notices in `LICENSE-adb`.
 The icons of the shortcuts are Material Icons by Google, under the same license too.
 
-Paranza is not affiliated with Google, Genymobile or the scrcpy project. Android is a
+Paranza is not affiliated with Google, Genymobile, the scrcpy project or DroidMirroring. Android is a
 trademark of Google LLC.
