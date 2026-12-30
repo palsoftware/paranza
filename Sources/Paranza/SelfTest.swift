@@ -36,7 +36,27 @@ func selfTest() {
     precondition(VideoCodec.best(media: "") == .h264)
 
     // Frames captured every 16 ms and delivered in a group are shown every 16 ms
-    var pacer = Pacer()
+    var timeline = Sound.Timeline()
+    let packets = [5, 5.021, 5.039, 5.5].map { timeline.time(captured: $0) }
+    precondition(zip(packets, [5, 5.02, 5.04, 5.5]).allSatisfy { abs($0 - $1) < 1e-9 }, "sound without clicks, or a jump")
+
+    // The Wi-Fi stops for 1.3 seconds: the sound comes back in time with the picture
+    let shared = Pacer()
+    var (clock, moves, last, delay) = (0.0, 0, -Double.infinity, Double?.none)
+    for i in 0..<500 {
+        let captured = Double(i) * Sound.packetDuration
+        let sent = 2...3.3 ~= captured ? 3.3 : captured
+        clock = max(clock, sent + 0.05)
+        _ = shared.showTime(captured: captured, arrived: sent + 0.04, buffer: 0.14) // the picture
+        let showAt = shared.playTime(captured: captured, arrived: clock, buffer: 0.14)
+        guard let start = Sound.move(planned: delay.map { captured + $0 }, showAt: showAt, now: clock, last: last)
+        else { continue }
+        (last, delay, moves) = (clock, start - captured, moves + 1)
+        clock += 0.043 // what it takes
+    }
+    precondition(moves <= 4 && abs(delay! - 0.18) <= 0.06, "sound after a pause of the Wi-Fi")
+
+    let pacer = Pacer()
     func close(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 1e-6 }
     func shown(_ captured: Double, _ arrived: Double) -> Double {
         pacer.showTime(captured: captured, arrived: arrived, buffer: 0.1)
@@ -117,6 +137,11 @@ func selfTest() {
     precondition(turned.width == 971 && turned.height == 437 && abs(turned.midY - first.midY) <= 1, "rotation")
     precondition(windowFrame(for: portrait, current: turned, in: screen).size == first.size, "and back")
     precondition(screen.contains(windowFrame(for: landscape, current: moved, in: screen)), "never turned out of the screen")
+
+    precondition(quarterTurn(from: 0, to: 1, landscape: true) == 1 && quarterTurn(from: 1, to: 0, landscape: false) == -1)
+    precondition(quarterTurn(from: 0, to: 3, landscape: true) == -1 && quarterTurn(from: 3, to: 0, landscape: false) == 1)
+    precondition(quarterTurn(from: nil, to: 3, landscape: true) == 1 && quarterTurn(from: 1, to: 1, landscape: false) == -1)
+    precondition(Phone.rotation("mRotation=3") == 3 && Phone.rotation("") == nil)
 
     let phone = NSRect(x: 100, y: 100, width: 300, height: 600)
     for shown in [0, SideBar.wide] {

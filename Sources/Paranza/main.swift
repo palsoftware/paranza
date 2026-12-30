@@ -11,12 +11,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private lazy var settings = SettingsWindow()
     private var placed = false // by the user, now or the last time
     private var phone: Phone?
+    private var audio: AudioCapture?
     private var lastSerial: String? // once connected: then look for this phone until it is back
     private var delayMeter: DelayMeter? // only if the Playground is installed
     private var stopping = false
     private var fullScreen = false // or on the way in or out
     private var canLeaveFullScreen = false // macOS ignores the requests on the way
     private var frames = 0
+    private var turn: TurnWindow? // only while the phone turns
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         view.send = { [self] in phone?.send($0) }
@@ -92,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     DispatchQueue.main.async {
                         meter?.active = self.view.inUse
                         self.delayMeter = meter
+                        self.captureAudio()
                     }
                     readVideo(from: phone, meter)
                     meter?.stop()
@@ -105,6 +108,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    private func captureAudio() {
+        audio?.stop()
+        audio = AudioCapture.enabled ? phone.map(AudioCapture.init) : nil
+    }
+
     private func copied(_ text: String) {
         let board = NSPasteboard.general
         // What comes back after a paste from the Mac would lose its styles and pictures
@@ -115,20 +123,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func readVideo(from phone: Phone, _ meter: DelayMeter?) {
         var converter = VideoConverter(phone.codec)
-        var pacer = Pacer()
         let clock = CMClockGetHostTimeClock()
+        var rotation: Int?
         while let header = phone.readHeader() {
             switch header {
             case let .session(width, height):
+                // The encoder takes longer to start again than the phone to answer
+                let old = rotation
+                rotation = phone.rotation()
+                let quarters = quarterTurn(from: old, to: rotation, landscape: width > height)
                 DispatchQueue.main.async {
+                    let wasLandscape = self.view.videoSize == nil ? nil : self.view.landscape
                     self.view.videoSize = VideoSize(width: width, height: height)
-                    self.fitWindow(NSSize(width: width, height: height))
+                    let turned = wasLandscape.map { $0 != self.view.landscape } ?? false
+                    self.fitWindow(NSSize(width: width, height: height), quarters: turned ? quarters : nil)
                 }
             case let .media(size, captured):
                 guard let packet = phone.read(size) else { return }
                 let arrived = CMClockGetTime(clock).seconds
                 guard let sample = converter.sampleBuffer(from: packet, showAt: {
-                    let time = pacer.showTime(captured: captured, arrived: arrived)
+                    let time = phone.pacer.showTime(captured: captured, arrived: arrived)
                     meter?.frame(captured: captured, shown: time)
                     return CMTime(seconds: time, preferredTimescale: 1_000_000)
                 }) else { continue }
@@ -141,18 +155,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let renderer = view.videoLayer.sampleBufferRenderer
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding { renderer.flush() }
         renderer.enqueue(sample)
+        turn?.enqueue(sample)
         frames += 1
     }
 
-    private func fitWindow(_ video: NSSize) {
+    /// quarters: how the phone turned, to show it
+    private func fitWindow(_ video: NSSize, quarters: Double? = nil) {
         if fullScreen { return leaveFullScreenIfUpright() } // the window is fitted after it
         guard let screen = window.screen ?? NSScreen.main else { return }
         let current = placed && window.screen != nil ? window.frame : nil
+        let target = windowFrame(for: video, current: current, in: screen.visibleFrame)
+        if let quarters { showTurn(to: target, quarters: quarters) }
         window.contentAspectRatio = video
-        window.setFrame(windowFrame(for: video, current: current, in: screen.visibleFrame), display: true)
+        window.setFrame(target, display: true)
         placed = true
         window.saveFrame(usingName: Self.frameName)
         window.setFrameAutosaveName(Self.frameName) // from now on, macOS remembers every change
+    }
+
+    private func showTurn(to target: NSRect, quarters: Double) {
+        turn?.end()
+        guard window.isVisible, !window.isMiniaturized, !view.asleep,
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        else { return }
+        turn = TurnWindow(view, from: window.frame, to: target, quarters: quarters) { [self] in
+            turn = nil
+            window.alphaValue = 1
+            showBars()
+        }
+        guard let turn else { return }
+        turn.order(.above, relativeTo: window.windowNumber) // but below the fingertip
+        CATransaction.flush() // it must be there before the phone hides
+        window.alphaValue = 0
+        titleBar.hide()
+        sideBars.forEach { $0.hide() }
+    }
+
+    private func showBars() {
+        if titleBar.pinned { titleBar.show() } else { sideBars.forEach { $0.show() } }
     }
 
     // MARK: Full screen, only for a phone held sideways
@@ -163,6 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(toggleKeyShortcuts) { item.state = KeyShortcuts<NSEvent>.enabled ? .on : .off }
+        if item.action == #selector(toggleAudioCapture) { item.state = AudioCapture.enabled ? .on : .off }
         return item.action != #selector(toggleFullPhone) || view.landscape || fullScreen
     }
 
@@ -174,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         fullScreen = true
         window.setFrameAutosaveName("") // remember the frame of before
         window.resizeIncrements = NSSize(width: 1, height: 1) // any shape: it replaces the aspect ratio
+        turn?.end() // before hiding the bars, which it shows again
         titleBar.hide()
         sideBars.forEach { $0.hide() }
         view.fullScreenButton.setFullScreen(true)
@@ -192,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         fullScreen = false
         view.fullScreenButton.setFullScreen(false)
         if let video = view.videoSize { fitWindow(NSSize(width: video.width, height: video.height)) }
-        if titleBar.pinned { titleBar.show() } else { sideBars.forEach { $0.show() } }
+        showBars()
     }
 
     func windowDidFailToEnterFullScreen(_ window: NSWindow) {
@@ -204,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let lost = phone != nil
         phone?.stop()
         phone = nil
+        captureAudio()
         view.asleep = lastSerial != nil // the mascot waits with the user, over an old picture
         // Android turns off Wireless debugging when it changes network, or restarts
         window.title = lastSerial == nil ? "Paranza" : lost ? "Reconnecting…" : "Is Wireless debugging on?"
@@ -236,9 +279,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         titleBar.showForAWhile()
     }
 
+    @objc func toggleAudioCapture(_ sender: Any?) {
+        AudioCapture.enabled.toggle()
+        captureAudio()
+        titleBar.showAudioCapture(AudioCapture.enabled)
+        titleBar.showForAWhile()
+    }
+
     @objc func showSettings(_ sender: Any?) { settings.show(beside: window) }
 
     func windowWillClose(_ notification: Notification) {
+        turn?.orderOut(nil)
         for child in window.childWindows ?? [] { // the title bar and the fingertip
             window.removeChildWindow(child)
             child.orderOut(nil)
@@ -250,6 +301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationWillTerminate(_ notification: Notification) {
         stopping = true
+        audio?.stop()
         phone?.stop()
     }
 
@@ -281,6 +333,7 @@ appItem.submenu!.addItem(withTitle: "Settings…", action: #selector(AppDelegate
 let fullItem = appItem.submenu!.addItem(withTitle: "Toggle Full Screen", action: #selector(AppDelegate.toggleFullPhone), keyEquivalent: "f")
 fullItem.keyEquivalentModifierMask = [.command, .control]
 appItem.submenu!.addItem(withTitle: "Keyboard Shortcuts", action: #selector(AppDelegate.toggleKeyShortcuts), keyEquivalent: "k")
+appItem.submenu!.addItem(withTitle: "Capture Audio", action: #selector(AppDelegate.toggleAudioCapture), keyEquivalent: "")
 appItem.submenu!.addItem(.separator())
 appItem.submenu!.addItem(withTitle: "Quit Paranza", action: #selector(NSApplication.terminate), keyEquivalent: "q")
 let editItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")

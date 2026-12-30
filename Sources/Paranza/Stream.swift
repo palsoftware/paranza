@@ -127,28 +127,31 @@ struct VideoConverter {
         }
         return format
     }
+}
 
-    private func makeSampleBuffer(_ avcc: [UInt8], _ format: CMVideoFormatDescription, _ time: CMTime) -> CMSampleBuffer? {
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: avcc.count, blockAllocator: nil,
-            customBlockSource: nil, offsetToData: 0, dataLength: avcc.count,
-            flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
-            let block,
-            CMBlockBufferReplaceDataBytes(
-                with: avcc, blockBuffer: block, offsetIntoDestination: 0,
-                dataLength: avcc.count) == noErr
-        else { return nil }
+/// One frame, or one packet of sound
+func makeSampleBuffer(
+    _ bytes: [UInt8], _ format: CMFormatDescription, _ time: CMTime, duration: CMTime = .invalid
+) -> CMSampleBuffer? {
+    var block: CMBlockBuffer?
+    guard CMBlockBufferCreateWithMemoryBlock(
+        allocator: nil, memoryBlock: nil, blockLength: bytes.count, blockAllocator: nil,
+        customBlockSource: nil, offsetToData: 0, dataLength: bytes.count,
+        flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block) == noErr,
+        let block,
+        CMBlockBufferReplaceDataBytes(
+            with: bytes, blockBuffer: block, offsetIntoDestination: 0,
+            dataLength: bytes.count) == noErr
+    else { return nil }
 
-        var sample: CMSampleBuffer?
-        var size = avcc.count
-        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid)
-        guard CMSampleBufferCreateReady(
-            allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1,
-            sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
-            sampleSizeArray: &size, sampleBufferOut: &sample) == noErr
-        else { return nil }
+    var sample: CMSampleBuffer?
+    var size = bytes.count
+    var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: time, decodeTimeStamp: .invalid)
+    guard CMSampleBufferCreateReady(
+        allocator: nil, dataBuffer: block, formatDescription: format, sampleCount: 1,
+        sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
+        sampleSizeArray: &size, sampleBufferOut: &sample) == noErr
+    else { return nil }
 
-        return sample
-    }
+    return sample
 }

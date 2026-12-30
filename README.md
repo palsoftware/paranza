@@ -13,6 +13,8 @@ catch. Here they are your phone and your Mac.
 
 - Live screen at the frame rate of the phone, up to 120 fps, decoded in hardware by macOS. A
   short buffer keeps the motion even when the Wi-Fi does not; choose how long in the settings
+- Capture Audio: the sound of the phone plays on the Mac, in time with the picture, and not on the
+  phone. The speaker in the bar turns it off, to leave the sound on the phone. It needs Android 11
 - When the connection drops, Paranza looks for the phone until it is back; the mascot waits with you
 - Click to tap, click and drag to swipe, right-click to go back
 - Fast and long swipes are shortcuts; the others turn pages, scroll lists and drag. Choose how fast
@@ -32,6 +34,7 @@ catch. Here they are your phone and your Mac.
   minimizes and closes it. The window reopens where you left it
 - Move the pointer to an edge of the phone and a key slides out from behind it: back on the left,
   recent apps on the right, home at the bottom. They stay hidden while you use the rest of the phone
+- When the phone turns, it turns on the Mac too, the same way as in your hand
 - Phone held sideways: the icon in the top left corner, or <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>F</kbd>,
   fills the screen of the Mac. It ends with <kbd>Esc</kbd>, or when the phone turns upright again
 - The phone stays on while you use it from the Mac, and sleeps as usual when you stop
@@ -53,7 +56,7 @@ catch. Here they are your phone and your Mac.
   <kbd>Backspace</kbd> moves or deletes by word or by line. In general <kbd>Cmd</kbd> is the
   <kbd>Ctrl</kbd> of Android, except for the shortcuts of Paranza itself
 
-Not there yet: audio, pinch to zoom, file transfer,
+Not there yet: pinch to zoom, file transfer,
 choosing between several phones.
 
 ## Requirements
@@ -124,9 +127,11 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `SoftKeyboard.swift` | Asks the phone whether its keyboard is open |
 | `Flick.swift` | Recognizes the fast swipe |
 | `Swipe.swift` | Turns two fingers on the trackpad into touches |
+| `Sound.swift` | Plays the sound of the phone |
 | `PhoneView.swift` | Video layer, mouse, trackpad and keyboard |
 | `Mascot.swift` | The octopus shown while the phone sleeps |
 | `Placement.swift` | Size and position of the window |
+| `Turn.swift` | The phone which turns when it is rotated |
 | `SelfTest.swift` | The self-test |
 | `SideBar.swift` | The keys which slide out of the edges of the phone |
 | `SettingsWindow.swift` | The settings, beside the phone |

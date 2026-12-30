@@ -13,6 +13,15 @@ final class TitleBar: NSWindow {
 
     private let keys = NSButton(image: NSImage(), target: nil, action: #selector(AppDelegate.toggleKeyShortcuts))
 
+    private let audio = NSButton(image: NSImage(), target: nil, action: #selector(AppDelegate.toggleAudioCapture))
+
+    func showAudioCapture(_ on: Bool) {
+        let label = on ? "Capture Audio is on: the sound plays on the Mac" : "Capture Audio is off: the sound stays on the phone"
+        audio.image = NSImage(systemSymbolName: on ? "speaker.wave.2.fill" : "speaker.slash", accessibilityDescription: label)
+        audio.alphaValue = on ? 1 : 0.4
+        audio.toolTip = label
+    }
+
     func showKeyShortcuts(_ on: Bool) {
         let label = on ? "Turn off the keyboard shortcuts (⌘K)" : "Turn on the keyboard shortcuts (⌘K)"
         keys.image = NSImage(systemSymbolName: on ? "keyboard.fill" : "keyboard", accessibilityDescription: label)
@@ -70,21 +79,28 @@ final class TitleBar: NSWindow {
         settings.toolTip = "Settings"
         display.isBordered = false
         keys.isBordered = false
+        audio.isBordered = false
+        showAudioCapture(AudioCapture.enabled)
         showKeyShortcuts(KeyShortcuts<NSEvent>.enabled)
         defer { displayOff = nil } // in a defer, to also set the icon
-        for view in [close, minimize, title, keys, display, settings] {
+        for view in [close, minimize, title, keys, audio, display, settings] {
             view.translatesAutoresizingMaskIntoConstraints = false
             bar.addSubview(view)
             view.centerYAnchor.constraint(equalTo: bar.centerYAnchor).isActive = true
         }
+        // On a narrow phone, first leave the center, then cut the title: never widen the bar
+        let centered = title.centerXAnchor.constraint(equalTo: bar.centerXAnchor)
+        centered.priority = .init(200)
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         NSLayoutConstraint.activate([
             close.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
             minimize.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 6),
             settings.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
             display.trailingAnchor.constraint(equalTo: settings.leadingAnchor, constant: -10),
-            keys.trailingAnchor.constraint(equalTo: display.leadingAnchor, constant: -10),
+            audio.trailingAnchor.constraint(equalTo: display.leadingAnchor, constant: -10),
+            keys.trailingAnchor.constraint(equalTo: audio.leadingAnchor, constant: -10),
             title.trailingAnchor.constraint(lessThanOrEqualTo: keys.leadingAnchor, constant: -8),
-            title.centerXAnchor.constraint(equalTo: bar.centerXAnchor),
+            centered,
             title.leadingAnchor.constraint(greaterThanOrEqualTo: minimize.trailingAnchor, constant: 8),
         ])
         NotificationCenter.default.addObserver(

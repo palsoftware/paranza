@@ -14,9 +14,11 @@ final class Phone {
 
     let name: String
     let codec: VideoCodec
+    let pacer = Pacer()
     private var firstHeader: PacketHeader? // already read, to know that the video starts
     let serial: String
     private let socket: Int32
+    private let serverFile: URL
     private let controlSocket: Int32
     // Never block the main thread on the network
     private let sender = DispatchQueue(label: "control")
@@ -45,6 +47,7 @@ final class Phone {
     private init(_ serial: String, _ codec: VideoCodec, _ serverFile: URL) throws {
         self.serial = serial
         self.codec = codec
+        self.serverFile = serverFile
         try Adb.run("-s", serial, "push", serverFile.path, Self.serverPath)
 
         let id = String(format: "%08x", UInt32.random(in: 0...0x7fff_ffff))
@@ -55,7 +58,7 @@ final class Phone {
         let server = try Adb.launch(
             "-s", serial, "shell", "CLASSPATH=\(Self.serverPath)", "app_process", "/",
             "com.genymobile.scrcpy.Server", Self.serverVersion, "scid=\(id)", "log_level=info",
-            "tunnel_forward=true", "audio=false",
+            "tunnel_forward=true", "audio=false", // see openSound
             "power_on=false", // waking the phone is up to the user
             // No max_fps: on a 120 Hz screen a limit of 60 drops frames unevenly, and the animations stutter.
             // At 120 fps the encoder of the phone takes 60-90 ms more when the whole screen moves, which
@@ -109,6 +112,27 @@ final class Phone {
     }
 
     func read(_ count: Int) -> [UInt8]? { Self.read(socket, count) }
+
+    /// Blocking. The sound has a server of its own, to start and stop it without touching the picture.
+    /// The phone plays its sound again as soon as the socket is closed.
+    func openSound() -> Int32? {
+        let id = String(format: "%08x", UInt32.random(in: 0...0x7fff_ffff))
+        let path = "/data/local/tmp/paranza-sound-\(id).jar" // each server deletes its file
+        guard (try? Adb.run("-s", serial, "push", serverFile.path, path)) != nil,
+            let server = try? Adb.launch(
+                "-s", serial, "shell", "CLASSPATH=\(path)", "app_process", "/",
+                "com.genymobile.scrcpy.Server", Self.serverVersion, "scid=\(id)", "log_level=info",
+                "tunnel_forward=true", "video=false", "control=false", "audio_codec=opus",
+                "power_on=false", "send_dummy_byte=false", "send_device_meta=false")
+        else { return nil }
+        let end = Date() + 10
+        while server.isRunning, Date() < end {
+            if let fd = open(localSocket: "scrcpy_\(id)") { return fd }
+            usleep(100_000)
+        }
+        server.terminate()
+        return nil
+    }
 
     func send(_ message: ControlMessage) {
         let bytes = message.bytes
@@ -260,6 +284,16 @@ final class Phone {
         send(.plugKeyboard(name: String(format: "Paranza %04x", UInt16.random(in: 0...0xffff))))
     }
 
+    /// How Android turned its picture, from 0 to 3 quarters. Blocking: about 100 ms over Wi-Fi
+    func rotation() -> Int? {
+        let command = "dumpsys window displays | awk '/mDisplayId=0/{f=1} f&&/mRotation=[0-3] /{print $1; exit}'"
+        return (try? Adb.run("-s", serial, "shell", command)).flatMap(Self.rotation)
+    }
+
+    static func rotation(_ line: String) -> Int? {
+        line.hasPrefix("mRotation=") ? Int(line.dropFirst(10)) : nil
+    }
+
     /// The test app of this project
     var hasPlayground: Bool { (try? Adb.run("-s", serial, "shell", "pm", "path", "paranza.playground")) != nil }
 
@@ -324,7 +358,7 @@ final class Phone {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &time, socklen_t(MemoryLayout<timeval>.size))
     }
 
-    private static func read(_ fd: Int32, _ count: Int) -> [UInt8]? {
+    static func read(_ fd: Int32, _ count: Int) -> [UInt8]? {
         var bytes = [UInt8](repeating: 0, count: count)
         var offset = 0
         while offset < count {
