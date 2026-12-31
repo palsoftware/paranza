@@ -379,16 +379,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         phone?.stop()
     }
 
-    /// Print the frame rate every second, to compare with "scrcpy --print-fps"
+    /// Print the frame rate and the buffer every second, to compare with "scrcpy --print-fps"
     private func startStats() {
         var last = 0
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [self] _ in
             let renderer = view.videoLayer.sampleBufferRenderer
             let fps = frames - last
             last = frames
+            let pacer = phone?.pacer.stats
             renderer.loadVideoPerformanceMetrics { metrics in
                 print("\(fps) fps, failed: \(renderer.status == .failed), dropped: \(metrics?.numberOfDroppedFrames ?? -1)"
-                    + "/\(metrics?.totalNumberOfFrames ?? -1), corrupted: \(metrics?.numberOfCorruptedFrames ?? -1)")
+                    + "/\(metrics?.totalNumberOfFrames ?? -1), corrupted: \(metrics?.numberOfCorruptedFrames ?? -1), "
+                    + "buffer: \(Int((pacer?.buffer ?? 0) * 1000)) ms, late: \(pacer?.late ?? 0)")
                 fflush(stdout)
             }
         }

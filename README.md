@@ -21,7 +21,8 @@ catch. Here they are your phone and your Mac.
 - What arrives is told by a notification on the phone, to open it, share it or find it. Nothing is
   installed for this, and it works without the Mac too
 - Live screen at the frame rate of the phone, up to 120 fps, decoded in hardware by macOS. A
-  short buffer keeps the motion even when the Wi-Fi does not; choose how long in the settings
+  short buffer keeps the motion even when the Wi-Fi does not. It follows the Wi-Fi by itself, for the
+  picture and the sound together, or you can choose how long in the settings
 - Capture Audio: the sound of the phone plays on the Mac, in time with the picture, and not on the
   phone. The speaker in the bar turns it off, to leave the sound on the phone. It needs Android 11
 - When the connection drops, Paranza looks for the phone until it is back; the mascot waits with you
@@ -89,7 +90,7 @@ open Paranza.app
 To build it somewhere else, pass the folder: `./make_app.sh ~/Desktop`.
 
 Run the self-test with `Paranza.app/Contents/MacOS/Paranza --self-test`, and add
-`--stats` instead to print the frame rate.
+`--stats` instead to print the frame rate and the buffer.
 
 ## Testing on a phone
 
@@ -137,7 +138,7 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `Control.swift` | Messages sent to the phone |
 | `FullScreenButton.swift` | The icon to fill the screen, when the phone is sideways |
 | `Fingertip.swift` | The circle which replaces the cursor, and the ring for debugging |
-| `Pacer.swift` | When to show each frame, to keep the pace of the phone |
+| `Pacer.swift` | When to show each frame, to keep the pace of the phone, and the buffer which follows the Wi-Fi |
 | `DelayMeter.swift` | Times the touches for the `delay` page of the Playground, if installed |
 | `KeyShortcuts.swift` | Keys which are shortcuts while nobody is writing |
 | `SoftKeyboard.swift` | Asks the phone whether its keyboard is open |

@@ -69,6 +69,8 @@ func selfTest() {
     precondition(close(shown(5.2, 100.5), 100.5), "too late: now")
     precondition(close(shown(6, 900), 900.1), "the phone slept")
 
+    testBuffer()
+
     precondition(Flick.Shortcut.allCases.allSatisfy { FingertipLayer.image($0)?.size.width == 56 }, "icons")
     precondition(FullScreenButton.image(exit: true) != nil && FullScreenButton.image(exit: false) != nil, "full screen icons")
 
@@ -381,4 +383,25 @@ private func testKeys() {
     precondition(meta("\r", 36, .command)! == (66, 0x3000), "Cmd+Return is Ctrl+Enter")
     precondition(meta("", 123, .command)! == (21, 0x12), "to the start of the line")
     precondition(meta("", 123, [.option, .shift])! == (21, 0x3041), "select a word")
+}
+
+/// The buffer follows the Wi-Fi: 60 frames per second, which arrive in groups
+private func testBuffer() {
+    let pacer = Pacer()
+    var frame = 0
+    func play(seconds: Int, group: Int) {
+        for _ in 0..<seconds * 60 {
+            let last = frame / group * group + group - 1 // the others wait for it
+            _ = pacer.showTime(captured: Double(frame) / 60, arrived: 1000 + Double(last) / 60)
+            frame += 1
+        }
+    }
+    play(seconds: 4, group: 20)
+    let wide = pacer.held
+    precondition(abs(wide - (19.0 / 60 + 0.02)) < 0.001, "wider at once: \(wide)")
+    frame += 600 * 60 // a still screen
+    play(seconds: 5, group: 1)
+    precondition(pacer.held == wide, "not narrower yet")
+    play(seconds: 120, group: 1)
+    precondition(0.08...0.12 ~= pacer.held, "narrower with a good Wi-Fi: \(pacer.held)")
 }

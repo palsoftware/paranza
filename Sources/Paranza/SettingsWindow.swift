@@ -4,6 +4,10 @@ import AppKit
 final class SettingsWindow: NSPanel {
     private let debugPointer = NSButton(
         checkboxWithTitle: "Show where the phone is really touched", target: nil, action: nil)
+    private let automaticBuffer = NSButton(checkboxWithTitle: "Follow the Wi-Fi", target: nil, action: nil)
+    private let buffer = SliderRow(
+        "Video and sound buffer", "Less delay", "Smoother", (Pacer.buffers.lowerBound * 1000)...(Pacer.buffers.upperBound * 1000),
+        step: 10, unit: " ms", value: Pacer.buffer * 1000) { Pacer.buffer = $0 / 1000 }
     private let lastSwipe = NSTextField(labelWithString: "Swipe on the phone to see your speed.")
 
     init() {
@@ -28,10 +32,11 @@ final class SettingsWindow: NSPanel {
         lastSwipe.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         lastSwipe.textColor = .secondaryLabelColor
 
-        let bufferHeading = Self.heading("Hold the video, for even motion")
-        let buffer = SliderRow(
-            "Video buffer", "Less delay", "Smoother", (Pacer.buffers.lowerBound * 1000)...(Pacer.buffers.upperBound * 1000),
-            step: 10, unit: " ms", value: Pacer.buffer * 1000) { Pacer.buffer = $0 / 1000 }
+        let bufferHeading = Self.heading("Hold video and sound, for even motion")
+        automaticBuffer.target = self
+        automaticBuffer.action = #selector(automaticBufferChanged)
+        automaticBuffer.state = Pacer.automatic ? .on : .off
+        buffer.isEnabled = !Pacer.automatic
 
         let debugHeading = Self.heading("Debug")
         debugPointer.target = self
@@ -39,7 +44,8 @@ final class SettingsWindow: NSPanel {
         debugPointer.state = TouchMarkerLayer.enabled ? .on : .off
 
         let stack = NSStackView(views: [
-            heading, gestures, speed, length, lastSwipe, bufferHeading, buffer, debugHeading, debugPointer,
+            heading, gestures, speed, length, lastSwipe, bufferHeading, automaticBuffer, buffer,
+            debugHeading, debugPointer,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -69,6 +75,11 @@ final class SettingsWindow: NSPanel {
         }
         lastSwipe.stringValue = "Last: speed \(Int(speed)), length \(Int(length)), \(result)"
         lastSwipe.textColor = shortcut != nil ? .controlAccentColor : .secondaryLabelColor
+    }
+
+    @objc private func automaticBufferChanged() {
+        Pacer.automatic = automaticBuffer.state == .on
+        buffer.isEnabled = !Pacer.automatic
     }
 
     @objc private func debugPointerChanged() { TouchMarkerLayer.enabled = debugPointer.state == .on }
@@ -120,6 +131,14 @@ private final class SliderRow: NSStackView {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    var isEnabled: Bool {
+        get { slider.isEnabled }
+        set {
+            slider.isEnabled = newValue
+            label.textColor = newValue ? .labelColor : .disabledControlTextColor
+        }
+    }
 
     private var value: Double { (slider.doubleValue / step).rounded() * step }
     private func showValue() { label.stringValue = "\(Int(value))\(unit)" }
