@@ -146,6 +146,24 @@ func selfTest() {
     precondition(try! FileManager.default.subpathsOfDirectory(atPath: copy.path).sorted() == ["1-2", "1-2/a-b", "1-2/a-b 2", "ok"])
     precondition(try! PhoneFile.acceptable(copy, copyIn: temporary) == copy, "nothing to change")
     try! FileManager.default.removeItem(at: temporary)
+    let links = Arrival.links(in: """
+        Row: 0 _id=7, mime_type=image/png, _display_name=a, _display_name=b.png
+        Row: 1 _id=8, mime_type=NULL, _display_name=folder
+        Row: 2 _id=9, mime_type=application/octet-stream, _display_name=caff\u{e8}
+        """)
+    precondition(links == [
+        "a, _display_name=b.png": .init(address: "content://media/external/images/media/7", type: "image/png"),
+        "caff\u{e8}": .init(address: "content://media/external/file/9", type: "*/*"),
+    ])
+    func arrival(_ names: String...) -> [String] {
+        Arrival.arguments(names.map { .init(name: $0, source: folder, isFolder: $0 == "folder") }, links: links, picture: "")
+    }
+    precondition(arrival("folder") == ["folder", "Arrived from your Mac", "", "Download/Paranza/folder", "*/*"])
+    precondition(arrival("caff\u{e8}").suffix(3) == ["Download/Paranza", "*/*", "content://media/external/file/9"])
+    precondition(arrival("folder", "caff\u{e8}") == ["2 files", "folder, caff\u{e8}", "", "Download/Paranza", "*/*"], "never only a part")
+    precondition(Arrival.commonType(["image/png", "image/jpeg"]) == "image/*" && Arrival.commonType(["image/png", "video/mp4"]) == "*/*")
+    precondition(Phones.done(files: 0, apps: 1) == "The app is installed" && Phones.done(files: 2, apps: 0) == "2 files are on the phone")
+    precondition(Phones.done(files: 1, apps: 2) == "The file is on the phone, 2 apps are installed")
     precondition(Phones.reason(notSent: "x\nadb: failed: No space left on device") == "The phone is full.")
     precondition(Phones.guid("Successfully paired to 192.168.1.8:4 [guid=adb-x-y]") == "adb-x-y")
     precondition(Phone.isAwake(log: "0\n1\n0\n") == false && Phone.isAwake(log: "0\n1\n") == true)

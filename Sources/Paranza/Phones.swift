@@ -273,9 +273,10 @@ final class Phones: ObservableObject {
     // MARK: Files
 
     private var queue: [(file: URL, phoneID: String)] = []
-    private var total = 0, sending = false, failures: [String] = []
+    private var total = 0, installed = 0, sending = false, failures: [String] = []
     /// For the files of the other apps, and for the folders to change. Emptied when all is sent.
     private let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("Paranza-\(UUID().uuidString)")
+    private var arrived: [String: [Arrival.Item]] = [:] // by phoneID, to tell them all at once
     private var awaited = 0 // files which another app has yet to write
 
     var isSending: Bool { transfer?.level == .working }
@@ -323,18 +324,29 @@ final class Phones: ObservableObject {
             do { try await send(file, to: phoneID, count: "\(sent) of \(total)") } catch {
                 failures.append("\(file.lastPathComponent): \(error.localizedDescription)")
             }
+            if queue.isEmpty { await tellArrived() } // more files may come meanwhile
         }
         finishSending()
     }
 
+    private func tellArrived() async {
+        let all = arrived
+        arrived = [:]
+        for (phoneID, items) in all {
+            guard let device = online.first(where: { $0.phoneID == phoneID })?.id else { continue }
+            let picture = await Arrival.picture(of: items)
+            DispatchQueue.global().async { try? Arrival.tell(items, picture: picture, device: device) }
+        }
+    }
+
     private func finishSending() {
         if failures.isEmpty {
-            transfer = Notice(.success, total == 1 ? "The file is on the phone" : "\(total) files are on the phone", "")
+            transfer = Notice(.success, Self.done(files: total - installed, apps: installed), "")
         } else {
             let more = failures.count > 1 ? " And \(failures.count - 1) more." : ""
             transfer = Notice(.error, "Not everything arrived", failures[0] + more)
         }
-        (total, sending, failures) = (0, false, [])
+        (total, installed, sending, failures) = (0, 0, false, [])
         if awaited == 0 { try? FileManager.default.removeItem(at: temporary) }
     }
 
@@ -349,6 +361,10 @@ final class Phones: ObservableObject {
             let result: (done: Bool, text: String)
             if app {
                 result = try await Self.ask(phone + ["install", "-r", file.path], timeout: nil)
+                if result.done {
+                    installed += 1
+                    await Task.detached { try? Arrival.tellInstalled(device: device.id) }.value // before the next one
+                }
             } else {
                 let temporary = temporary
                 var isFolder: ObjCBool = false
@@ -359,9 +375,11 @@ final class Phones: ObservableObject {
                 let list = try await Self.ask(phone + ["shell", "mkdir -p \(PhoneFile.folder) && ls -1a \(PhoneFile.folder)"])
                 let taken = Set(list.text.split(separator: "\n").map { $0.lowercased() })
                 if list.done {
-                    let path = PhoneFile.folder + PhoneFile.name(file.lastPathComponent, taken: taken)
+                    let name = PhoneFile.name(file.lastPathComponent, taken: taken)
+                    let path = PhoneFile.folder + name
                     result = try await Self.ask(phone + ["push", source.path, path], timeout: nil)
                     if result.done, folder { _ = try? await Self.ask(phone + ["shell", "mkdir -p " + PhoneFile.quoted(path)]) } // adb skips an empty one
+                    if result.done { arrived[phoneID, default: []].append(Arrival.Item(name: name, source: file, isFolder: folder)) }
                     // It was not there before: what is there now is only a part of it
                     if !result.done, let device = await waitFor(phoneID) {
                         _ = try? await Self.ask(["-s", device.id, "shell", "rm -rf " + PhoneFile.quoted(path)])
@@ -385,6 +403,13 @@ final class Phones: ObservableObject {
             try? await Task.sleep(for: .milliseconds(500))
         }
         return nil
+    }
+
+    nonisolated static func done(files: Int, apps: Int) -> String {
+        let installed = apps == 1 ? "The app is installed" : "\(apps) apps are installed"
+        let sent = files == 1 ? "The file is on the phone" : "\(files) files are on the phone"
+        if files == 0 { return installed }
+        return apps == 0 ? sent : "\(sent), \(installed.prefix(1).lowercased() + installed.dropFirst())"
     }
 
     nonisolated static func reason(notSent text: String) -> String {

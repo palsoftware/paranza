@@ -18,6 +18,8 @@ catch. Here they are your phone and your Mac.
 - Drop files and folders on the phone, or on that window, to send them to `Download/Paranza`; APKs
   are installed. Nothing on the phone is replaced: a name already there gets a number, and the
   characters which Android refuses become a dash. If the connection drops, the file is sent again
+- What arrives is told by a notification on the phone, to open it, share it or find it. Nothing is
+  installed for this, and it works without the Mac too
 - Live screen at the frame rate of the phone, up to 120 fps, decoded in hardware by macOS. A
   short buffer keeps the motion even when the Wi-Fi does not; choose how long in the settings
 - Capture Audio: the sound of the phone plays on the Mac, in time with the picture, and not on the
@@ -126,6 +128,7 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `PairingView.swift` | The window to pair a phone |
 | `HomeStyle.swift` | The colors and the pieces of these two |
 | `Files.swift` | Files dropped on a window, and their names on the phone |
+| `Arrival.swift` | The notification on the phone about what has arrived |
 | `Phones.swift` | Which phones there are; pairs them, connects them again, sends them files |
 | `Device.swift` | The phones as adb sees them |
 | `Wireless.swift` | Finds the phones on the Wi-Fi network |
@@ -149,6 +152,10 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `SideBar.swift` | The keys which slide out of the edges of the phone |
 | `SettingsWindow.swift` | The settings, beside the phone |
 | `TitleBar.swift` | The bar which appears above the phone |
+
+The notification comes from `Resources/notify.jar`, a few KB which adb copies to the phone, runs as
+its own shell and deletes. That is why Android may call the sender "Shell". Its source is
+`notify/Notify.java`: build it again with `notify/build.sh`, which needs the Android SDK and a JDK.
 
 The client and the server must have the same version. To update the server, replace
 `Resources/scrcpy-server`, change `serverVersion` in `Phone.swift`, and check the protocol
