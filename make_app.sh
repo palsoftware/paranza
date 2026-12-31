@@ -16,8 +16,8 @@ cp Resources/* "$app/Resources/"
 adb="${ADB:-$(PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/Library/Android/sdk/platform-tools" command -v adb || true)}"
 if [ -n "$adb" ]; then
     adb="$(realpath "$adb")"
-    rm -f "$app/Resources/adb" # as above: its server may be running
-    cp "$adb" "$app/Resources/adb"
+    # Only a new one: its server may be running, and macOS may keep it out of the network once replaced
+    cmp -s "$adb" "$app/Resources/adb" || { rm -f "$app/Resources/adb" && cp "$adb" "$app/Resources/adb"; }
     cp "$(dirname "$adb")/NOTICE.txt" "$app/Resources/LICENSE-adb"
 else
     echo "adb not found: the app will need the one of the Mac where it runs" >&2
