@@ -100,6 +100,8 @@ final class CompanionLink: ObservableObject {
         guard states[phoneID] == nil else { return }
         let mac = store.mac
         DispatchQueue.global().async {
+            // First too: when the app was open while it was installed, HyperOS starts it again only for this
+            _ = try? Adb.ask(["-s", serial, "shell", Companion.startLink])
             guard let answer = try? Adb.ask(["-s", serial, "shell", Companion.pairing(mac: mac)]),
                 let pair = Pair(phoneID: phoneID, answer: answer.text) else { return NSLog("The companion did not pair") }
             _ = try? Adb.ask(["-s", serial, "shell", Companion.startLink])
