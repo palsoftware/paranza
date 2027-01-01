@@ -2,19 +2,33 @@ import AppKit
 
 enum SideEdge { case left, right, bottom }
 
-/// How much of a side bar comes out of the phone. Nothing while the pointer is away from the edge;
-/// then more and more, in a straight line, until the edge. Outside, it stays out under the pointer.
-func sideBarShown(_ edge: SideEdge, phone: NSRect, pointer: NSPoint) -> Double {
+/// How much of a side bar comes out of the phone. Nothing while the pointer is `depth` inside, or going
+/// in; then more and more, in a straight line, until the edge. Outside, it stays out.
+func sideBarShown(_ edge: SideEdge, phone: NSRect, pointer: NSPoint, depth: Double) -> Double {
+    guard depth >= SideBar.entry else { return 0 }
     let aside = max(phone.minX - pointer.x, pointer.x - phone.maxX, 0)
     let above = max(phone.minY - pointer.y, pointer.y - phone.maxY, 0)
-    // Out of the edge, or negative inside the phone; and beyond its two ends
-    let (out, beyond) = switch edge {
-    case .left: (phone.minX - pointer.x, above)
-    case .right: (pointer.x - phone.maxX, above)
-    case .bottom: (phone.minY - pointer.y, aside)
+    let beyond = edge == .bottom ? aside : above // its two ends
+    let inside = max(-outside(edge, phone: phone, pointer: pointer), 0)
+    return SideBar.wide * max(0, 1 - inside / depth - beyond / SideBar.reach)
+}
+
+/// How far out of an edge the pointer is, or negative inside the phone
+private func outside(_ edge: SideEdge, phone: NSRect, pointer: NSPoint) -> Double {
+    switch edge {
+    case .left: phone.minX - pointer.x
+    case .right: pointer.x - phone.maxX
+    case .bottom: phone.minY - pointer.y
     }
-    let distance = max(-out, out - SideBar.wide, 0) + beyond
-    return SideBar.wide * max(0, 1 - distance / SideBar.reach)
+}
+
+/// How deep the pointer has been inside the phone, from an edge, since it came from outside: 0 keeps the
+/// bar hidden, or it would cover the windows next to the phone. Going past the bar starts again.
+func sideBarDepth(_ depth: Double, _ edge: SideEdge, phone: NSRect, pointer: NSPoint) -> Double {
+    let out = outside(edge, phone: phone, pointer: pointer)
+    if phone.contains(pointer) { return min(max(depth, -out), SideBar.reach) }
+    let passed = out > SideBar.wide + SideBar.slack
+    return passed || sideBarShown(edge, phone: phone, pointer: pointer, depth: depth) == 0 ? 0 : depth
 }
 
 /// Where a side bar is: behind the phone, with `shown` outside it. Along its edge it follows the
@@ -35,12 +49,13 @@ func sideBarFrame(_ edge: SideEdge, phone: NSRect, shown: Double, pointer: NSPoi
 
 /// One key behind an edge of the phone, for who goes to that edge looking for it
 final class SideBar: NSWindow {
-    static let wide = 48.0, length = 104.0, reach = 60.0
+    static let wide = 48.0, length = 72.0, reach = 60.0, slack = 16.0, entry = 5.0
 
     private unowned let phoneWindow: NSWindow
     private let edge: SideEdge
     private let key: KeyView
     private var monitors: [Any] = []
+    private var depth = 0.0
 
     init(above phoneWindow: NSWindow, edge: SideEdge, icon: NSImage?, label: String, press: @escaping () -> Void) {
         self.phoneWindow = phoneWindow
@@ -51,9 +66,12 @@ final class SideBar: NSWindow {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        alphaValue = 0
+        ignoresMouseEvents = true
         contentView = key
-        NotificationCenter.default.addObserver(
-            self, selector: #selector(followPointer), name: NSWindow.didResizeNotification, object: phoneWindow)
+        for (name, sender) in [(NSWindow.didResizeNotification, phoneWindow as AnyObject), (NSApplication.didResignActiveNotification, NSApp)] {
+            NotificationCenter.default.addObserver(self, selector: #selector(followPointer), name: name, object: sender)
+        }
     }
 
     func show() {
@@ -75,17 +93,43 @@ final class SideBar: NSWindow {
         monitors = []
         phoneWindow.removeChildWindow(self)
         orderOut(nil)
+        (depth, alphaValue, ignoresMouseEvents) = (0, 0, true)
     }
 
     @objc private func followPointer() { follow(NSEvent.mouseLocation) }
 
     func follow(_ pointer: NSPoint) {
         let phone = phoneWindow.frame
-        let shown = sideBarShown(edge, phone: phone, pointer: pointer)
+        let before = depth
+        // Behind another app, it would cover the windows of that one
+        depth = NSApp.isActive ? sideBarDepth(depth, edge, phone: phone, pointer: pointer) : 0
+        guard depth > 0 else {
+            if before > 0 { slideBack() }
+            return
+        }
+        let shown = sideBarShown(edge, phone: phone, pointer: pointer, depth: depth)
         let target = sideBarFrame(edge, phone: phone, shown: shown, pointer: pointer)
         key.hovered = target.contains(pointer) && !phone.contains(pointer)
         alphaValue = shown > 0 ? 1 : 0 // or it would peek out of the round corners of the phone
-        if shown > 0 { setFrame(target, display: true) }
+        ignoresMouseEvents = shown == 0
+        guard shown > 0 else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0 // at once, and it ends a slideBack still running, which would hide it again
+            animator().setFrame(target, display: true)
+        }
+    }
+
+    /// Behind the phone, from where it is; the clicks go at once to what is under it
+    private func slideBack() {
+        key.hovered = false
+        ignoresMouseEvents = true
+        let middle = NSPoint(x: frame.midX, y: frame.midY)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.15
+            animator().setFrame(sideBarFrame(edge, phone: phoneWindow.frame, shown: 0, pointer: middle), display: true)
+        } completionHandler: { [weak self] in
+            if let self, depth == 0 { alphaValue = 0 }
+        }
     }
 }
 
@@ -147,7 +191,7 @@ final class KeyView: NSVisualEffectView {
     }
 
     // As every button of macOS: it acts on release, and leaving it before cancels the click
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } // without activating the app first
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true } // the window of the bar is never the key one
     override func mouseDown(with event: NSEvent) { pressed = true }
     override func mouseDragged(with event: NSEvent) { pressed = isOver(event) }
     override func mouseUp(with event: NSEvent) {

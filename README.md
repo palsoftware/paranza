@@ -51,7 +51,9 @@ catch. Here they are your phone and your Mac.
 - No window border: move the pointer to the top of the phone to show the bar which moves,
   minimizes and closes it. The window reopens where you left it
 - Move the pointer to an edge of the phone and a key slides out from behind it: back on the left,
-  recent apps on the right, home at the bottom. They stay hidden while you use the rest of the phone
+  recent apps on the right, home at the bottom. They stay hidden while you use the rest of the phone,
+  when the pointer comes from outside and when Paranza is not in front, so they do not cover the
+  windows next to it
 - When the phone turns, it turns on the Mac too, the same way as in your hand
 - Phone held sideways: the icon in the top left corner, or <kbd>Ctrl</kbd>+<kbd>Cmd</kbd>+<kbd>F</kbd>,
   fills the screen of the Mac. It ends with <kbd>Esc</kbd>, or when the phone turns upright again

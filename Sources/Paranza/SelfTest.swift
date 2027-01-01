@@ -228,14 +228,24 @@ func selfTest() {
     }
     precondition(sideBarFrame(.left, phone: phone, shown: 0, pointer: NSPoint(x: 150, y: 10)).midY == phone.minY + SideBar.length / 2, "follows the pointer on Y, kept on the phone")
     precondition(sideBarFrame(.bottom, phone: phone, shown: 0, pointer: NSPoint(x: 250, y: 50)).midX == 250, "follows the pointer on X")
-    func shown(_ edge: SideEdge, _ x: Double, _ y: Double) -> Double { sideBarShown(edge, phone: phone, pointer: NSPoint(x: x, y: y)) }
+    func shown(_ edge: SideEdge, _ x: Double, _ y: Double) -> Double { sideBarShown(edge, phone: phone, pointer: NSPoint(x: x, y: y), depth: SideBar.reach) }
     for edge in [SideEdge.left, .right, .bottom] { precondition(shown(edge, 250, 400) == 0, "hidden from the center") }
     precondition(shown(.left, 130, 400) == SideBar.wide / 2 && shown(.bottom, 250, 130) == SideBar.wide / 2, "linear inside")
-    for out in [0, 20, SideBar.wide] {
-        precondition(shown(.left, 100 - out, 400) == SideBar.wide && shown(.right, 400 + out, 400) == SideBar.wide, "stays under the pointer")
+    for out in [0, 20, SideBar.wide + SideBar.slack] {
+        precondition(shown(.left, 100 - out, 400) == SideBar.wide && shown(.right, 400 + out, 400) == SideBar.wide, "stays out")
         precondition(shown(.bottom, 250, 100 - out) == SideBar.wide, "at the bottom too")
     }
-    precondition(shown(.left, -20, 400) == 0 && shown(.left, 100, 20) == 0, "hidden when far outside, or past its end")
+    precondition(shown(.left, 100, 20) == 0, "hidden past its end")
+    /// How much of the left one is out after the pointer went through these X, from far outside
+    func after(_ path: Double...) -> Double {
+        let depth = path.reduce(0) { sideBarDepth($0, .left, phone: phone, pointer: NSPoint(x: $1, y: 400)) }
+        return sideBarShown(.left, phone: phone, pointer: NSPoint(x: path.last!, y: 400), depth: depth)
+    }
+    precondition(after(-200, 40, 90) == 0 && after(40, 90, 104) == 0 && after(40, 104, 90) == 0, "hidden from outside")
+    precondition(after(40, 105) == 0 && after(40, 110) == 0 && after(40, 110, 130) == 0, "hidden while going in")
+    precondition(after(40, 105, 100) == SideBar.wide && after(40, 110, 105) == SideBar.wide / 2, "out on the way back")
+    precondition(after(250, 130, 90, 40) == SideBar.wide && after(250, 90, 130, 90) == SideBar.wide, "out from inside")
+    precondition(after(250, 90, 30) == 0 && after(250, 90, 30, 90) == 0, "hidden once passed")
 
     func shortcut(_ dx: Double, _ dy: Double, events: Int, pause: Double = 0.008) -> Flick.Shortcut? {
         var flick = Flick(start: 0)
