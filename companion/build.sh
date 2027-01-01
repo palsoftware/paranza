@@ -17,11 +17,17 @@ javac --release 11 -Xlint:-options -cp "$platform" -d "$build/classes" src/it/pa
 (cd "$build" && zip -q unaligned.apk classes.dex)
 "$tools/zipalign" 4 "$build/unaligned.apk" "$build/aligned.apk"
 
-# shortcut: the debug key of this Mac, use a key of our own before the first release: Android refuses
-# an update signed with another one
-key="$HOME/.android/debug.keystore"
-[ -f "$key" ] || { mkdir -p "$HOME/.android"; keytool -genkeypair -keystore "$key" -storepass android \
-    -alias androiddebugkey -keypass android -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"; }
-"$tools/apksigner" sign --ks "$key" --ks-pass pass:android --v4-signing-enabled false \
+# Android refuses an update signed with another key. Ours stays out of the repository, and apksigner asks its password.
+key="${PARANZA_KEY:-$HOME/.paranza/companion.keystore}"
+password=()
+if [ ! -f "$key" ]; then
+    echo "WARNING: $key is missing. Signing with the debug key of this Mac: do not distribute this one." >&2
+    key="$HOME/.android/debug.keystore"
+    password=(--ks-pass pass:android)
+    [ -f "$key" ] || { mkdir -p "$HOME/.android"; keytool -genkeypair -keystore "$key" -storepass android \
+        -alias androiddebugkey -keypass android -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"; }
+fi
+"$tools/apksigner" sign --ks "$key" ${password[@]+"${password[@]}"} --v4-signing-enabled false \
     --out ../Resources/companion.apk "$build/aligned.apk"
-echo "Built Resources/companion.apk"
+echo "Built Resources/companion.apk, signed by:"
+"$tools/apksigner" verify --print-certs ../Resources/companion.apk | grep -E 'DN|SHA-256' | head -2

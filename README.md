@@ -184,6 +184,8 @@ its own shell and deletes. That is why Android may call the sender "Shell". Its 
 The companion is `Resources/companion.apk`. adb installs it and gives it one permission, to change the protected
 settings of Android: it uses it only for Wireless debugging. Its source is in `companion/`: build it again with
 `companion/build.sh`, which needs the Android SDK and a JDK. Remove it like any other app.
+It is signed with a key which is not in the repository, `~/.paranza/companion.keystore` or `PARANZA_KEY`. Without it
+the script uses the debug key of your Mac: Android then asks to remove the other Companion first.
 
 The client and the server must have the same version. To update the server, replace
 `Resources/scrcpy-server`, change `serverVersion` in `Phone.swift`, and check the protocol
