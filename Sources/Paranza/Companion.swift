@@ -43,15 +43,10 @@ enum Companion {
     static let startLink = "am start-foreground-service -n \(package)/.Link"
 
     /// A sheet, so the phone goes on behind it
-    @MainActor static func offer(_ state: State, over window: NSWindow, phone: String, accepted: @escaping () -> Void) {
+    @MainActor static func offer(_ state: State, over window: NSWindow, phone: String, install: @escaping () -> Void) {
         let alert = NSAlert()
-        if state == .unlinked {
-            alert.messageText = "Do you want to connect Paranza with its Companion on \(phone)?"
-            alert.informativeText = "The app is already there. Paranza gives it the permission it needs."
-        } else {
-            alert.messageText = "Do you want to \(state == .old ? "update" : "install") Paranza Companion on \(phone)?"
-            alert.informativeText = "Keep the phone at hand: it may ask you to confirm, only for a few seconds."
-        }
+        alert.messageText = "Do you want to \(state == .old ? "update" : "install") Paranza Companion on \(phone)?"
+        alert.informativeText = "Keep the phone at hand: it may ask you to confirm, only for a few seconds."
         alert.addButton(withTitle: "Yes")
         alert.addButton(withTitle: "No").keyEquivalent = "\u{1b}"
         alert.showsSuppressionButton = true
@@ -59,7 +54,7 @@ enum Companion {
         alert.window.preventsApplicationTerminationWhenModal = false
         alert.beginSheetModal(for: window) { answer in
             if alert.suppressionButton?.state == .on { UserDefaults.standard.set(false, forKey: offerKey) }
-            if answer == .alertFirstButtonReturn { accepted() }
+            if answer == .alertFirstButtonReturn { install() }
         }
     }
 }

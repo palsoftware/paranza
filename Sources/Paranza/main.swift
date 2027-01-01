@@ -204,6 +204,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                             guard self.phone === phone else { return }
                             if state == .ready {
                                 CompanionLink.shared.pair(target.phoneID, serial: phone.serial)
+                            } else if state == .unlinked {
+                                // Once, so a phone that refuses does not show the error at every connection
+                                if self.offered.insert(target.phoneID).inserted { Phones.shared.linkCompanion(target) }
                             } else if Companion.offers {
                                 self.offerCompanion(state, target, name: phone.name)
                             }
@@ -223,9 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @MainActor private func offerCompanion(_ state: Companion.State, _ device: Device, name: String) {
         guard window.attachedSheet == nil, offered.insert(device.phoneID).inserted else { return }
-        Companion.offer(state, over: window, phone: name) {
-            if state == .unlinked { Phones.shared.linkCompanion(device) } else { Phones.shared.send([Companion.file], to: device) }
-        }
+        Companion.offer(state, over: window, phone: name) { Phones.shared.send([Companion.file], to: device) }
     }
 
     private func captureAudio() {

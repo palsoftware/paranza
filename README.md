@@ -119,7 +119,7 @@ Paranza installs it for you. To get it by hand, scan this with an Android 11 pho
 <img src="docs/companion-qr.png" width="200" alt="QR code to download Paranza Companion, the same link as above">
 
 Open the downloaded file, and allow your browser to install apps if Android asks. Then connect the phone to
-Paranza and answer Yes when it offers the Companion: only the Mac can give it the permission it needs to work.
+Paranza, which gives the Companion the permission it needs to work: only the Mac can do that.
 
 ## Testing on a phone
 
