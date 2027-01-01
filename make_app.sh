@@ -28,7 +28,7 @@ app="$out/Paranza.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 rm -f "$app/MacOS/Paranza" # unlink first: overwriting would crash a running instance
 cp .build/release/Paranza "$app/MacOS/"
-cp Resources/* "$app/Resources/"
+cp LICENSE Resources/* "$app/Resources/"
 if [ -n "$adb" ]; then
     # Only a new one: its server may be running, and macOS may keep it out of the network once replaced
     cmp -s "$adb" "$app/Resources/adb" || { rm -f "$app/Resources/adb" && cp "$adb" "$app/Resources/adb"; }
