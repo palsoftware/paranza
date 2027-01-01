@@ -36,6 +36,10 @@ final class Debugging {
         return on;
     }
 
+    static boolean isDeveloper(Context context) {
+        return Settings.Global.getInt(context.getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1;
+    }
+
     private static void remember(Context context) {
         Pairing.store(context).edit().putInt("seenOn", boot(context)).apply();
     }

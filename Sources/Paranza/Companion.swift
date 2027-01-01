@@ -2,7 +2,7 @@ import AppKit
 
 /// The app of Paranza for the phone: see companion/
 enum Companion {
-    static let version = 5 // raise it with every change, and build the app again: companion/build.sh reads it
+    static let version = 6 // raise it with every change, and build the app again: companion/build.sh reads it
     static let offerKey = "offerCompanion"
     static let file = Bundle.main.resourceURL!.appendingPathComponent("companion.apk")
     static let package = "it.palsoftware.paranza"

@@ -144,10 +144,6 @@ public class Link extends Service {
             .build());
     }
 
-    private boolean isDeveloper() {
-        return Settings.Global.getInt(getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1;
-    }
-
     private Notification notification() {
         String mac = connectedTo;
         return new Notification.Builder(this, "link")
@@ -255,7 +251,7 @@ public class Link extends Service {
     private JSONObject state() throws JSONException {
         return new JSONObject().put("version", version())
             .put("debugging", Debugging.isOn(this)).put("restarted", Debugging.isOffByItself(this))
-            .put("developer", isDeveloper());
+            .put("developer", Debugging.isDeveloper(this));
     }
 
     private long version() {

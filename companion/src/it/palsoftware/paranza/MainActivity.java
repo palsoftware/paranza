@@ -9,6 +9,11 @@ import android.graphics.Insets;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,12 +21,14 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.TextView;
+import java.util.Locale;
 
-/** What is on, and whether Paranza is there. When it went off by itself, opening this screen turns Wireless debugging on. */
+/** How to pair the first time, then what is on, and whether Paranza is there. When it went off by itself, opening this screen turns Wireless debugging on. */
 public class MainActivity extends Activity {
     private static final int ON = 1, OFF = 2;
     private static final int[][] CHECKED = {{android.R.attr.state_checked}, {}};
@@ -30,9 +37,15 @@ public class MainActivity extends Activity {
         @Override public void onChange(boolean self) { update(); }
     };
     private final Runnable changed = this::update;
+    // Link tells it too, but runs only after the first pairing
+    private final ConnectivityManager.NetworkCallback wifi = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) { update(); }
+        @Override public void onLost(Network network) { update(); }
+    };
     private MascotView mascot;
     private TextView status;
     private RadioGroup choices;
+    private Button open; // in the place of the choices, until the first pairing
     private boolean apart; // no Mac since this screen is open: the next one is a meeting
 
     @Override protected void onCreate(Bundle state) {
@@ -75,6 +88,15 @@ public class MainActivity extends Activity {
             choices.addView(choice, new RadioGroup.LayoutParams(0, RadioGroup.LayoutParams.MATCH_PARENT, id == ON ? 1 : 2.4f));
         }
 
+        open = new Button(this);
+        open.setTextSize(15);
+        open.setTextColor(Color.BLACK);
+        open.setAllCaps(false);
+        open.setBackground(new ColorDrawable(Mascot.COLOR));
+        open.setMinHeight(2 * space);
+        open.setOnClickListener(view -> startActivity(
+            Debugging.hasWifi(this) ? new Intent(this, PairActivity.class) : new Intent(Settings.Panel.ACTION_WIFI)));
+
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(Color.BLACK);
@@ -83,6 +105,7 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         below.setMargins(space, 0, space, space);
         page.addView(choices, below);
+        page.addView(open, below);
         page.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
@@ -92,13 +115,21 @@ public class MainActivity extends Activity {
         getContentResolver().registerContentObserver(Settings.Global.getUriFor(Debugging.SETTING), false, observer);
         Link.onChange = changed;
         if (Debugging.isOffByItself(this)) Debugging.turnOn(getApplicationContext());
-        update();
     }
 
     /** HyperOS does not start it after an update, and may stop it: who opens the app wants it */
     @Override protected void onStart() {
         super.onStart();
         Link.start(this);
+        getSystemService(ConnectivityManager.class).registerNetworkCallback(
+            new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifi,
+            new Handler(Looper.getMainLooper()));
+        update(); // the user may come back from the settings
+    }
+
+    @Override protected void onStop() {
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifi);
+        super.onStop();
     }
 
     @Override protected void onDestroy() {
@@ -128,9 +159,10 @@ public class MainActivity extends Activity {
         String mac = Link.connectedTo;
         if (mac == null) apart = true;
         boolean allowed = Debugging.isAllowed(this);
-        choices.setVisibility(allowed ? View.VISIBLE : View.INVISIBLE);
+        choices.setVisibility(allowed ? View.VISIBLE : View.GONE);
+        open.setVisibility(allowed ? View.GONE : View.VISIBLE);
         choices.check(chosen());
-        if (!allowed) show(Mascot.Pose.POINTING, "Connect this phone to Paranza on your Mac.");
+        if (!allowed) guide();
         else if (chosen() == OFF) show(Mascot.Pose.SLEEPING, "Paranza cannot open this phone over the Wi-Fi.");
         else if (!Debugging.hasWifi(this)) show(Mascot.Pose.FAINTED, "Connect this phone to your Wi-Fi.");
         else if (Debugging.isBusy()) show(Mascot.Pose.CARRYING, "Turning on Wireless debugging…");
@@ -138,6 +170,33 @@ public class MainActivity extends Activity {
         else {
             show(apart ? Mascot.Pose.MEETING : Mascot.Pose.READY, "Connected to Paranza on " + mac + ".");
             apart = false;
+        }
+    }
+
+    /** Until Paranza gives the permission. Android lets only the user do these steps. */
+    private void guide() {
+        if (!Debugging.hasWifi(this)) {
+            open.setText("Open Wi-Fi");
+            show(Mascot.Pose.FAINTED, "Connect this phone to the same Wi-Fi as your Mac.");
+        } else if (!Debugging.isDeveloper(this)) {
+            open.setText("Open About Phone");
+            show(Mascot.Pose.POINTING, "Step 1 of 3\n" + whereToTouch());
+        } else if (!Debugging.isOn(this)) {
+            open.setText("Open Developer Options");
+            show(Mascot.Pose.POINTING, "Step 2 of 3\nTurn on Wireless debugging, and always allow it on this network.");
+        } else {
+            open.setText("Open Developer Options");
+            show(Mascot.Pose.POINTING, "Step 3 of 3\nOn your Mac, open Paranza and add a phone. "
+                + "Here, touch Wireless debugging, then “Pair device with QR code”.");
+        }
+    }
+
+    /** The line which turns on the developer options is not in the same place on every phone */
+    private static String whereToTouch() {
+        switch (Build.MANUFACTURER.toLowerCase(Locale.ROOT)) {
+            case "xiaomi": return "Touch “OS version” 7 times, then come back here.";
+            case "samsung": return "Touch “Software information”, then “Build number” 7 times, and come back here.";
+            default: return "Touch “Build number” 7 times, near the end of the page, then come back here.";
         }
     }
 
