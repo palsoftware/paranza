@@ -4,3 +4,5 @@
 # Local checkout of scrcpy, for reference only
 /scrcpy/
 /playground/build/
+# Notes of the author, only on this Mac
+/TODO.md
