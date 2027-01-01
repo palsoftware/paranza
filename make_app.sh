@@ -2,6 +2,7 @@
 # Build "Paranza.app" in the given folder (default: this one).
 # Usage: ./make_app.sh [folder]
 set -euo pipefail
+version=0.1.0 # tag the commit as v$version when it is released
 cd "$(dirname "$0")"
 root="$PWD"
 cd "$OLDPWD" && out="$(cd "${1:-$root}" && pwd)" # fails here if the folder does not exist
@@ -13,6 +14,7 @@ if [ -n "$adb" ]; then
     license="$(dirname "$adb")/NOTICE.txt"
     [ -f "$license" ] || { echo "$license is missing: it must go with adb" >&2; exit 1; } # before touching the app
 fi
+build="$(git rev-list --count HEAD 2>/dev/null || echo 0)" # 0 when built from a source archive, without git
 swift build -c release
 app="$out/Paranza.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
@@ -26,7 +28,7 @@ if [ -n "$adb" ]; then
 else
     echo "adb not found: the app will need the one of the Mac where it runs" >&2
 fi
-cat > "$app/Info.plist" <<'PLIST'
+cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -34,7 +36,8 @@ cat > "$app/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Paranza</string>
     <key>CFBundleIdentifier</key><string>local.paranza</string>
     <key>CFBundleExecutable</key><string>Paranza</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
+    <key>CFBundleVersion</key><string>$build</string>
     <key>CFBundleIconFile</key><string>Paranza</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>14.4</string>
