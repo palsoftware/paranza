@@ -10,21 +10,24 @@ enum Companion {
 
     static var offers: Bool { UserDefaults.standard.object(forKey: offerKey) as? Bool ?? true }
 
-    enum State { case missing, old, ready }
+    enum State { case missing, old, unlinked, ready }
 
     /// Blocking. Nil when the phone does not answer, or is too old for it.
     static func state(serial: String) -> State? {
-        let question = "getprop ro.build.version.sdk; dumpsys package \(package) | grep -E 'versionCode=|\(permission): granted=true'; echo ."
-        guard let answer = try? Adb.ask(["-s", serial, "shell", question]), answer.done else { return nil }
-        return state(answer.text)
+        let question = "getprop ro.build.version.sdk; dumpsys package \(package) | grep -E 'versionCode=|\(permission): granted=true'; pm path \(package) | cut -d: -f2 | xargs -r sha256sum; echo ."
+        guard let app = try? Data(contentsOf: file), let answer = try? Adb.ask(["-s", serial, "shell", question]), answer.done else { return nil }
+        return state(answer.text, app: CompanionLink.hash(app))
     }
 
-    /// Without its permission the app can do nothing: then it counts as missing
-    static func state(_ answer: String) -> State? {
+    /// Without its permission the app can do nothing. The permission goes only to this same app, as the one of
+    /// the QR code: another one counts as missing, and Android checks who signed it when it is installed again.
+    static func state(_ answer: String, app: String) -> State? {
         let lines = answer.split(whereSeparator: \.isNewline)
         // Wireless debugging needs Android 11
         guard lines.last == ".", let sdk = lines.first.flatMap({ Int($0) }), sdk >= 30 else { return nil }
-        guard lines.contains(where: { $0.contains(permission) }) else { return .missing }
+        guard lines.contains(where: { $0.contains(permission) }) else {
+            return lines.contains { $0.hasPrefix(app + " ") } ? .unlinked : .missing
+        }
         let installed = lines.lazy.compactMap { $0.firstMatch(of: #/versionCode=(\d+)/#).flatMap { Int($0.1) } }.first ?? 0
         return installed < version ? .old : .ready
     }
@@ -40,10 +43,15 @@ enum Companion {
     static let startLink = "am start-foreground-service -n \(package)/.Link"
 
     /// A sheet, so the phone goes on behind it
-    @MainActor static func offer(_ state: State, over window: NSWindow, phone: String, install: @escaping () -> Void) {
+    @MainActor static func offer(_ state: State, over window: NSWindow, phone: String, accepted: @escaping () -> Void) {
         let alert = NSAlert()
-        alert.messageText = "Do you want to \(state == .old ? "update" : "install") Paranza Companion on \(phone)?"
-        alert.informativeText = "Keep the phone at hand: it may ask you to confirm, only for a few seconds."
+        if state == .unlinked {
+            alert.messageText = "Do you want to connect Paranza with its Companion on \(phone)?"
+            alert.informativeText = "The app is already there. Paranza gives it the permission it needs."
+        } else {
+            alert.messageText = "Do you want to \(state == .old ? "update" : "install") Paranza Companion on \(phone)?"
+            alert.informativeText = "Keep the phone at hand: it may ask you to confirm, only for a few seconds."
+        }
         alert.addButton(withTitle: "Yes")
         alert.addButton(withTitle: "No").keyEquivalent = "\u{1b}"
         alert.showsSuppressionButton = true
@@ -51,7 +59,7 @@ enum Companion {
         alert.window.preventsApplicationTerminationWhenModal = false
         alert.beginSheetModal(for: window) { answer in
             if alert.suppressionButton?.state == .on { UserDefaults.standard.set(false, forKey: offerKey) }
-            if answer == .alertFirstButtonReturn { install() }
+            if answer == .alertFirstButtonReturn { accepted() }
         }
     }
 }

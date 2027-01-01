@@ -339,6 +339,19 @@ final class Phones: ObservableObject {
         Task { await sendAll() }
     }
 
+    /// The companion is already on the phone: only its permission is missing
+    func linkCompanion(_ device: Device) {
+        Task {
+            do {
+                let result = try await Self.ask(Companion.allow(serial: device.id))
+                guard result.done else { throw PhoneError(Self.reason(notSent: result.text)) }
+                CompanionLink.shared.pair(device.phoneID, serial: device.id)
+            } catch {
+                transfer = Notice(.error, "Paranza Companion is not connected", error.localizedDescription)
+            }
+        }
+    }
+
     /// Photos and Mail write their files only once they are dropped
     func send(_ promises: [NSFilePromiseReceiver], to device: Device) {
         let folder = temporary.appendingPathComponent(UUID().uuidString)

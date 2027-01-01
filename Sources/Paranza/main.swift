@@ -223,7 +223,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @MainActor private func offerCompanion(_ state: Companion.State, _ device: Device, name: String) {
         guard window.attachedSheet == nil, offered.insert(device.phoneID).inserted else { return }
-        Companion.offer(state, over: window, phone: name) { Phones.shared.send([Companion.file], to: device) }
+        Companion.offer(state, over: window, phone: name) {
+            if state == .unlinked { Phones.shared.linkCompanion(device) } else { Phones.shared.send([Companion.file], to: device) }
+        }
     }
 
     private func captureAudio() {

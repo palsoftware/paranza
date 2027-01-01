@@ -170,10 +170,12 @@ func selfTest() {
     precondition(Phones.done(files: 0, apps: 1) == "The app is installed" && Phones.done(files: 2, apps: 0) == "2 files are on the phone")
     precondition(Phones.done(files: 1, apps: 2) == "The file is on the phone, 2 apps are installed")
     let allowed = "  android.permission.WRITE_SECURE_SETTINGS: granted=true\n."
-    precondition(Companion.state("36\n.") == .missing && Companion.state("36\n versionCode=2 minSdk=30\n.") == .missing, "without its permission")
-    precondition(Companion.state("36\n versionCode=1 minSdk=30\n" + allowed) == .old)
-    precondition(Companion.state("36\n versionCode=\(Companion.version) minSdk=30\n" + allowed) == .ready)
-    precondition(Companion.state("29\n.") == nil && Companion.state("") == nil && Companion.state("36") == nil, "too old, or no answer")
+    precondition(Companion.state("36\n.", app: "aa") == .missing && Companion.state("36\n versionCode=2 minSdk=30\n.", app: "aa") == .missing, "without its permission")
+    precondition(Companion.state("36\n versionCode=1 minSdk=30\n" + allowed, app: "aa") == .old)
+    precondition(Companion.state("36\n versionCode=\(Companion.version) minSdk=30\n" + allowed, app: "aa") == .ready)
+    precondition(Companion.state("29\n.", app: "aa") == nil && Companion.state("", app: "aa") == nil && Companion.state("36", app: "aa") == nil, "too old, or no answer")
+    precondition(Companion.state("36\n versionCode=2 minSdk=30\naa  /data/app/base.apk\n.", app: "aa") == .unlinked, "the one of the QR code")
+    precondition(Companion.state("36\n versionCode=2 minSdk=30\nab  /data/app/base.apk\n.", app: "aa") == .missing, "not ours")
     let hex = String(repeating: "a1", count: 32), id = "0123456789abcdef"
     let pair = CompanionLink.Pair(phoneID: "p", answer: "Result: Bundle[{certificate=\(hex), id=\(id), secret=\(hex)}]")
     precondition(pair?.id == id && pair?.certificate == hex && pair?.secret == hex)
