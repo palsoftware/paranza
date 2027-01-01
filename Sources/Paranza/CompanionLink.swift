@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Foundation
 import Network
@@ -31,6 +32,7 @@ final class CompanionLink: ObservableObject {
         let debugging: Bool
         let restarted: Bool // off because of a restart or of the Wi-Fi, not because of the user
         var developer: Bool? // the developer options are on. Nil from an older companion
+        var proof: String? // see isReal. Nil from an older companion
     }
 
     private struct Store: Codable {
@@ -48,6 +50,7 @@ final class CompanionLink: ObservableObject {
     private var retries: [String: Task<Void, Never>] = [:]
     private var opened: Set<String> = [] // the phones seen in the window: only about these the user is told
     private var told: [String: Bool] = [:] // by phoneID, whether the user knows it as connected
+    private var asked: Set<String> = [] // by phoneID, whether to use a companion which may be false
     private var telling: [String: Task<Void, Never>] = [:]
 
     @MainActor private final class Talk {
@@ -112,7 +115,45 @@ final class CompanionLink: ObservableObject {
             guard let answer = try? Adb.ask(["-s", serial, "shell", Companion.pairing(mac: mac)]),
                 let pair = Pair(phoneID: phoneID, answer: answer.text) else { return DispatchQueue.main.async { DebugLog.shared.add("The companion did not pair") } }
             _ = try? Adb.ask(["-s", serial, "shell", Companion.startLink])
-            DispatchQueue.main.async { self.add(pair) }
+            DispatchQueue.main.async { self.check(pair, wireless: Device(id: serial).wireless) }
+        }
+    }
+
+    /// adb does not check who answers over the Wi-Fi: anybody there can take the name of the phone. The companion proves
+    /// who it is, and only the real phone can tell adb the same proof. Nil when nobody can say.
+    func isReal(_ phoneID: String, serial: String) async -> Bool? {
+        guard Device(id: serial).wireless else { return true }
+        for attempt in 0..<3 { // the companion may have started again meanwhile, with another proof
+            if attempt > 0 { try? await Task.sleep(for: .seconds(2)) }
+            guard states[phoneID]?.proof != nil,
+                let answer = await Task.detached(operation: { Companion.proof(serial: serial) }).value,
+                let proof = states[phoneID]?.proof else { return nil }
+            if answer == proof { return true }
+        }
+        return false
+    }
+
+    /// Whether this may be a false companion, of a false phone. expected: the user has just paired this phone, or installed it.
+    nonisolated static func isSafe(_ new: Pair, among pairs: [Pair], wireless: Bool, expected: Bool) -> Bool {
+        let old = pairs.filter { $0.phoneID == new.phoneID || $0.id == new.id }
+        if !wireless { return true }
+        return old.isEmpty ? expected : old.allSatisfy { $0.phoneID == new.phoneID && $0.certificate == new.certificate }
+    }
+
+    private func check(_ pair: Pair, wireless: Bool) {
+        if Self.isSafe(pair, among: store.pairs, wireless: wireless, expected: Phones.shared.expectsCompanion(pair.phoneID)) { return add(pair) }
+        guard asked.insert(pair.phoneID).inserted else { return } // not at every connection
+        let isNew = !store.pairs.contains { $0.phoneID == pair.phoneID }
+        RunLoop.main.perform { // or the alert would stop the video
+            MainActor.assumeIsolated {
+                let alert = NSAlert()
+                alert.messageText = "Do you want to use the Paranza Companion of \(Phones.shared.name(phoneID: pair.phoneID))?"
+                alert.informativeText = (isNew ? "" : "It is not the same as before. This is normal if you have installed it again, or reset the phone.\n\n")
+                    + "Answer Yes only on a Wi-Fi you trust, such as the one at home."
+                alert.addButton(withTitle: "Yes")
+                alert.addButton(withTitle: "No").keyEquivalent = "\u{1b}"
+                if alert.runModal() == .alertFirstButtonReturn { self.add(pair) }
+            }
         }
     }
 

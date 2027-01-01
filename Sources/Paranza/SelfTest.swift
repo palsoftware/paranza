@@ -192,6 +192,21 @@ func selfTest() {
     facts = .init(online: true, announced: true, companion: .init(version: 5, debugging: true, restarted: false, developer: false))
     precondition(!DebugLog.lines(facts, address: "a").contains { $0.hasPrefix("🔴") }, "red while everything works")
     precondition(DebugLog.newestFirst("1\n2\n3\n") == "3\n2\n1")
+    precondition(DebugLog.redacted("adb-AB12-x1y2z3._adb at 192.168.1.9:4021, AB12 fe80::1:2 127.0.0.1 /Users/me/a 23:04:35.014", phoneIDs: ["AB12"])
+        == "adb-phone1-x1y2z3._adb at x.x.x.x:4021, phone1 x:x 127.0.0.1 ~/a 23:04:35.014")
+    precondition(DebugLog.redacted("adb-ZZ9-abc", phoneIDs: []) == "adb-phone-abc", "also a phone which is not ours")
+    // A false phone must not bring its own companion
+    func companion(_ phoneID: String, _ id: Character, _ key: Character) -> CompanionLink.Pair {
+        func hex(_ digit: Character, _ count: Int) -> String { String(repeating: digit, count: count) }
+        return .init(phoneID: phoneID, answer: "certificate=\(hex(key, 64)), id=\(hex(id, 16)), secret=\(hex("0", 64))")!
+    }
+    let mine = [companion("p", "1", "a"), companion("q", "2", "b")]
+    func safe(_ new: CompanionLink.Pair, wireless: Bool = true, expected: Bool = false) -> Bool {
+        CompanionLink.isSafe(new, among: mine, wireless: wireless, expected: expected)
+    }
+    precondition(safe(companion("p", "1", "a")) && !safe(companion("p", "1", "c")) && !safe(companion("p", "3", "c"), expected: true))
+    precondition(!safe(companion("r", "1", "a"), expected: true), "it would take the place of another phone")
+    precondition(!safe(companion("r", "3", "c")) && safe(companion("r", "3", "c"), expected: true) && safe(companion("p", "3", "c"), wireless: false))
     precondition(Phones.guid("Successfully paired to 192.168.1.8:4 [guid=adb-x-y]") == "adb-x-y")
     precondition(Phone.isAwake(log: "0\n1\n0\n") == false && Phone.isAwake(log: "0\n1\n") == true)
     precondition(Phone.isAwake(log: "--------- beginning of events\n") == nil)

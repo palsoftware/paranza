@@ -25,6 +25,7 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -56,7 +57,9 @@ public class Link extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService workers = Executors.newCachedThreadPool();
-    private final Semaphore places = new Semaphore(8); // also for who has not said its secret yet
+    private final Semaphore places = new Semaphore(32); // also for who has not said its secret yet
+    private static final int EACH = 3; // of these, for each address: or anyone on the Wi-Fi could take all the places
+    private final Map<InetAddress, Integer> waiting = new ConcurrentHashMap<>();
     private final Map<String, Mac> macs = new ConcurrentHashMap<>();
     private final ContentObserver observer = new ContentObserver(handler) {
         @Override public void onChange(boolean self) {
@@ -202,6 +205,13 @@ public class Link extends Service {
     }
 
     private void talk(Socket socket) {
+        InetAddress from = socket.getInetAddress();
+        boolean waits = true;
+        if (waiting.merge(from, 1, Integer::sum) > EACH) {
+            noLongerWaits(from);
+            close(socket);
+            return;
+        }
         String id = null;
         Mac mac = null;
         // The time of each read is not enough: one could send a byte at a time, and keep all the places
@@ -214,6 +224,8 @@ public class Link extends Service {
             id = hello.getString("mac");
             if (!Pairing.accepts(this, id, hello.getString("secret"))) throw new IOException("not paired");
             handler.removeCallbacks(late);
+            noLongerWaits(from);
+            waits = false;
             socket.setSoTimeout(SILENCE);
             mac = new Mac(socket, hello.optString("name", "Mac"));
             Mac old = macs.put(id, mac);
@@ -233,11 +245,14 @@ public class Link extends Service {
         } catch (IOException | JSONException e) {
             Log.i(TAG, "connection ended: " + e.getMessage());
         } finally {
+            if (waits) noLongerWaits(from);
             handler.removeCallbacks(late);
             close(socket);
             if (mac != null && macs.remove(id, mac)) showConnection();
         }
     }
+
+    private void noLongerWaits(InetAddress from) { waiting.computeIfPresent(from, (address, n) -> n > 1 ? n - 1 : null); }
 
     private static String readLine(InputStream input) throws IOException {
         ByteArrayOutputStream line = new ByteArrayOutputStream();
@@ -251,7 +266,7 @@ public class Link extends Service {
     private JSONObject state() throws JSONException {
         return new JSONObject().put("version", version())
             .put("debugging", Debugging.isOn(this)).put("restarted", Debugging.isOffByItself(this))
-            .put("developer", Debugging.isDeveloper(this));
+            .put("developer", Debugging.isDeveloper(this)).put("proof", Pairing.PROOF);
     }
 
     private long version() {

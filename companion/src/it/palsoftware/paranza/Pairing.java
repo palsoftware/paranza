@@ -26,6 +26,8 @@ import java.security.spec.ECGenParameterSpec;
 public class Pairing extends ContentProvider {
     static final String KEYS = "AndroidKeyStore"; // the private key never leaves it
     private static final String ALIAS = "link";
+    /** Link tells it to the Mac, and here only adb can read it: the same one on both sides is the same phone. New at each start. */
+    static final String PROOF = random(16);
 
     /** Readable before the first unlock: there is no secret in it */
     static SharedPreferences store(Context context) {
@@ -35,6 +37,13 @@ public class Pairing extends ContentProvider {
     static boolean exists(Context context) {
         for (String key : store(context).getAll().keySet()) if (key.startsWith("mac.")) return true;
         return false;
+    }
+
+    /** All the Macs. One which adb still accepts pairs again when it connects. */
+    static void forget(Context context) {
+        SharedPreferences.Editor edit = store(context).edit();
+        for (String key : store(context).getAll().keySet()) if (key.startsWith("mac.")) edit.remove(key);
+        edit.apply();
     }
 
     static String id(Context context) { return store(context).getString("id", ""); }
@@ -48,6 +57,11 @@ public class Pairing extends ContentProvider {
     @Override public Bundle call(String method, String mac, Bundle extras) {
         int caller = Binder.getCallingUid();
         if (caller != Process.SHELL_UID && caller != Process.ROOT_UID) throw new SecurityException("only adb");
+        if ("proof".equals(method)) {
+            Bundle answer = new Bundle();
+            answer.putString("proof", PROOF);
+            return answer;
+        }
         if (!"pair".equals(method) || mac == null || !mac.matches("[0-9A-Fa-f-]{36}")) throw new IllegalArgumentException();
         try {
             Context context = getContext();

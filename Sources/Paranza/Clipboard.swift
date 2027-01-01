@@ -73,6 +73,8 @@ final class ClipboardSync {
     // The question of macOS, or an app slow to give what it has copied, must not stop the video
     private let reader = DispatchQueue(label: "clipboard")
     private weak var phone: Phone?
+    /// This is surely the phone of the user: see CompanionLink.isReal. Until then, only Cmd+V sends what is copied on the Mac.
+    var trusted = false { didSet { if trusted, !oldValue { seen = nil } } }
     private var shared = SharedClipboard()
     private var seen: Int? // the last change of the clipboard of the Mac which needs nothing more
     private var timer: Timer?
@@ -81,6 +83,7 @@ final class ClipboardSync {
     func start(_ phone: Phone) {
         stop()
         self.phone = phone
+        trusted = !Device(id: phone.serial).wireless
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.check() } // macOS does not tell
         timer.tolerance = 0.05
         RunLoop.main.add(timer, forMode: .common)
@@ -121,13 +124,13 @@ final class ClipboardSync {
         let count = board.changeCount
         guard count != seen else { return }
         seen = count
-        guard !Self.blocked, SharedClipboard.maySend(board.types ?? []) else { return look(in: phone) }
+        guard !Self.blocked, trusted, SharedClipboard.maySend(board.types ?? []) else { return look(in: phone) }
         reader.async { [self] in
             let text = board.string(forType: .string) ?? ""
             DispatchQueue.main.async { [self] in
                 // macOS has just asked, for the first time. From the run loop: here the alert would stop the video
                 if Self.blocked { RunLoop.main.perform { self.explain() } }
-                guard phone === self.phone, Self.enabled, count == board.changeCount else { return }
+                guard phone === self.phone, Self.enabled, trusted, count == board.changeCount else { return }
                 guard SharedClipboard.maySend(text) else { return look(in: phone) }
                 if puttingBack != nil { return shared.putBackInstead(text) }
                 phone.send(outgoing(.clipboard(text, .copied)))

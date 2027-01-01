@@ -115,7 +115,7 @@ private struct GeneralPane: View {
                     if clipboardBlocked {
                         Text("macOS does not let Paranza read what you copy on the Mac. Choose Allow in [Paste from Other Apps](\(ClipboardSync.privacySettings)).")
                     } else {
-                        Text("Copy a text on one and paste it on the other. When this is off, the Mac sends its own only with Cmd+V.")
+                        Text("Over Wi-Fi, it needs Paranza Companion to recognize your phone. Without it, or when this is off, the Mac sends its text only with Cmd+V.")
                     }
                 }
                 Toggle(isOn: toggle(keys, #selector(AppDelegate.toggleKeyShortcuts))) {

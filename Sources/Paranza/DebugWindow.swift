@@ -103,6 +103,16 @@ final class DebugLog: ObservableObject {
         return answer.map { newestFirst($0.text) } ?? "The phone does not answer."
     }
 
+    /// To paste it where everybody can read it. Each phone keeps its own number, to tell one from the other.
+    nonisolated static func redacted(_ text: String, phoneIDs: [String]) -> String {
+        var text = text
+        for (i, phoneID) in phoneIDs.enumerated() { text = text.replacingOccurrences(of: phoneID, with: "phone\(i + 1)") }
+        text = text.replacing(#/adb-(?!phone\d)[^\s-]+-/#, with: "adb-phone-")
+        text = text.replacing(#/\b(?!127\.)\d{1,3}(\.\d{1,3}){3}\b/#, with: "x.x.x.x")
+        text = text.replacing(#/\b(fe80|f[cd][0-9a-f]{2}|[23][0-9a-f]{3}):[0-9a-f:]*:[0-9a-f:]*/#.ignoresCase(), with: "x:x")
+        return text.replacing(#/\/Users\/[^\/\s]+/#, with: "~")
+    }
+
     nonisolated static func newestFirst(_ text: String) -> String {
         text.split(separator: "\n").suffix(300).reversed().joined(separator: "\n")
     }
@@ -138,7 +148,7 @@ private struct DebugView: View {
                 Spacer()
                 Button("Restart adb", action: restart).disabled(restarting)
                     .help("When adb does not reach the phone anymore. It drops every phone for some seconds.")
-                Button("Copy All", action: copy).help("With the address and the serial number of the phone")
+                Button("Copy All", action: copy).help("The addresses and the serial numbers are hidden: you can share it")
             }
             .padding(12)
             Divider()
@@ -174,7 +184,7 @@ private struct DebugView: View {
             var all: [String] = []
             for page in Page.allCases { all.append("===== \(page.rawValue) =====\n" + (await read(page))) }
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(all.joined(separator: "\n\n"), forType: .string)
+            NSPasteboard.general.setString(DebugLog.redacted(all.joined(separator: "\n\n"), phoneIDs: Phones.shared.everyPhone), forType: .string)
         }
     }
 

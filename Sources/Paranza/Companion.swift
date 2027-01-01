@@ -2,7 +2,7 @@ import AppKit
 
 /// The app of Paranza for the phone: see companion/
 enum Companion {
-    static let version = 8 // raise it with every change, and build the app again: companion/build.sh reads it
+    static let version = 9 // raise it with every change, and build the app again: companion/build.sh reads it
     static let offerKey = "offerCompanion"
     static let file = Bundle.main.resourceURL!.appendingPathComponent("companion.apk")
     static let package = "it.palsoftware.paranza"
@@ -40,6 +40,11 @@ enum Companion {
 
     // For the shell of the phone
     static func pairing(mac: String) -> String { "content call --uri content://\(package) --method pair --arg \(mac)" }
+    /// Blocking. What the companion of this phone tells only to adb: see CompanionLink.isReal. Nil without an answer.
+    static func proof(serial: String) -> String? {
+        guard let answer = try? Adb.ask(["-s", serial, "shell", "content call --uri content://\(package) --method proof"]), answer.done else { return nil }
+        return answer.text.firstMatch(of: #/proof=([0-9a-f]{32})\b/#).map { String($0.1) } ?? ""
+    }
     static let startLink = "am start-foreground-service -n \(package)/.Link"
 
     /// A sheet, so the phone goes on behind it

@@ -221,8 +221,10 @@ struct PairingCode: View {
     @State private var name = Self.newName()
     @State private var password = Self.newPassword()
 
-    private static func newName() -> String { "Paranza-" + UUID().uuidString.prefix(8) }
-    private static func newPassword() -> String { String(format: "%06d", Int.random(in: 0..<1_000_000)) }
+    private static func newName() -> String { "Paranza-" + random(4) }
+    private static func newPassword() -> String { random(10) }
+    /// Together as long as they can be without smaller modules in the code
+    private static func random(_ length: Int) -> String { String((0..<length).map { _ in "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789".randomElement()! }) }
 
     var body: some View {
         Image(nsImage: image)

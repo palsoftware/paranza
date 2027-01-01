@@ -198,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     window.title = target.name
                     phone.watchKeyboard()
                     clipboard.start(phone)
+                    MainActor.assumeIsolated { recognize(phone, target) }
                     titleBar.pinned = false
                     sideBars.forEach { $0.show() }
                     titleBar.displayOff = false // the server turns it on again when it ends
@@ -246,6 +247,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 DispatchQueue.main.async { self.disconnected("The connection to the phone was lost.", session) }
             } catch {
                 DispatchQueue.main.async { self.disconnected(error.localizedDescription, session) }
+            }
+        }
+    }
+
+    /// The companion may come later than the phone, or never
+    @MainActor private func recognize(_ phone: Phone, _ device: Device) {
+        Task {
+            while self.phone === phone, !clipboard.trusted {
+                let real = await CompanionLink.shared.isReal(device.phoneID, serial: phone.serial)
+                guard self.phone === phone else { return }
+                if real == true {
+                    DebugLog.shared.add("🟢 The Companion confirms that this is the real phone")
+                    clipboard.trusted = true
+                } else if real == false {
+                    DebugLog.shared.add("🔴 This is not the real phone")
+                    Phones.shared.disconnect(device)
+                    RunLoop.main.perform {
+                        let alert = NSAlert()
+                        alert.alertStyle = .critical
+                        alert.messageText = "This may not be your \(device.name)"
+                        alert.informativeText = "Something else on this Wi-Fi may be answering in its place, so Paranza has disconnected it. "
+                            + "Connect it again only on a Wi-Fi you trust, or with the cable."
+                        alert.runModal()
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(2))
             }
         }
     }

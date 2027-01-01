@@ -1,6 +1,7 @@
 package it.palsoftware.paranza;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.database.ContentObserver;
@@ -47,6 +48,7 @@ public class MainActivity extends Activity {
     private MascotView mascot;
     private TextView status;
     private RadioGroup choices;
+    private Button forget;
     private Button open; // in the place of the choices, until the first pairing
     private int left = HERE; // the step for which the user is in the settings
     private int awaited, done; // times
@@ -109,6 +111,12 @@ public class MainActivity extends Activity {
             startActivity(left == NO_WIFI ? new Intent(Settings.Panel.ACTION_WIFI) : PairActivity.page(this));
         });
 
+        forget = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        forget.setText("Forget My Macs");
+        forget.setTextColor(0xFFC8C8C8);
+        forget.setAllCaps(false);
+        forget.setOnClickListener(view -> askToForget());
+
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(Color.BLACK);
@@ -118,6 +126,7 @@ public class MainActivity extends Activity {
         below.setMargins(space, 0, space, space);
         page.addView(choices, below);
         page.addView(open, below);
+        page.addView(forget);
         page.setOnApplyWindowInsetsListener((view, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
@@ -171,6 +180,22 @@ public class MainActivity extends Activity {
         update();
     }
 
+    /** For a Mac which is lost or sold */
+    private void askToForget() {
+        new AlertDialog.Builder(this)
+            .setTitle("Forget your Macs?")
+            .setMessage("They can no longer turn on Wireless debugging, which goes off now.\n\n"
+                + "For a Mac which you have lost or sold, also remove it in Developer options › Wireless debugging › Paired devices.")
+            .setPositiveButton("Forget", (dialog, which) -> {
+                Pairing.forget(this);
+                Debugging.turnOff(getApplicationContext());
+                stopService(new Intent(this, Link.class));
+                update();
+            })
+            .setNegativeButton("Cancel", null)
+            .show();
+    }
+
     private int step() {
         if (Debugging.isAllowed(this)) return DONE;
         if (!Debugging.hasWifi(this)) return NO_WIFI;
@@ -192,6 +217,7 @@ public class MainActivity extends Activity {
         boolean allowed = Debugging.isAllowed(this);
         choices.setVisibility(allowed ? View.VISIBLE : View.GONE);
         open.setVisibility(allowed ? View.GONE : View.VISIBLE);
+        forget.setVisibility(allowed && Pairing.exists(this) ? View.VISIBLE : View.GONE);
         choices.check(chosen());
         if (!allowed) guide();
         else if (chosen() == OFF) show(Mascot.Pose.SLEEPING, "Paranza cannot open this phone over the Wi-Fi.");

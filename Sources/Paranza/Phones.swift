@@ -340,6 +340,7 @@ final class Phones: ObservableObject {
                         let phone = "\(guid).\(WirelessEndpoint.Kind.connect.rawValue)"
                         self.known.insert(phone)
                         self.pairedAgain(phone)
+                        if let phoneID = WirelessEndpoint.phoneID(phone) { self.expected[phoneID] = .now + 600 }
                     }
                     self.notice = Notice(.working, "Paired. Looking for the phone…", "Keep Wireless debugging on.")
                     destination = nil
@@ -445,6 +446,10 @@ final class Phones: ObservableObject {
         Task { await sendAll() }
     }
 
+    /// By phoneID, until when a new companion is no surprise: the user has just paired the phone, or installed it
+    private var expected: [String: Date] = [:]
+    func expectsCompanion(_ phoneID: String) -> Bool { expected[phoneID].map { $0 > .now } ?? false }
+
     private var unlinkable = Set<String>() // by phoneID: they refused, and the user knows it
 
     /// The companion is already on the phone: only its permission is missing
@@ -535,6 +540,9 @@ final class Phones: ObservableObject {
         for attempt in 0..<2 { // again if the connection was lost: over Wi-Fi it happens
             transfer = notice
             guard let device = await waitFor(phoneID) else { throw PhoneError("The phone is not connected anymore.") }
+            if await CompanionLink.shared.isReal(phoneID, serial: device.id) == false {
+                throw PhoneError("This may not be your phone: something else on this Wi-Fi may be answering in its place.")
+            }
             let phone = ["-s", device.id]
             var result: (done: Bool, text: String)
             if app {
@@ -542,6 +550,7 @@ final class Phones: ObservableObject {
                 result = try await Self.ask(phone + ["install", "-r", file.path], timeout: nil)
                 if result.done, file == Companion.file {
                     result = try await Self.ask(Companion.allow(serial: device.id))
+                    expected[phoneID] = .now + 60
                     if result.done { CompanionLink.shared.pair(phoneID, serial: device.id) }
                 }
                 if result.done {

@@ -74,7 +74,8 @@ catch. Here they are your phone and your Mac.
   Turn them on and off with the keyboard in the bar, or with <kbd>Cmd</kbd>+<kbd>K</kbd>
 - One clipboard for the texts: copy on the Mac or on the phone, in any way, and paste on the other,
   with the finger too. The last copy wins; when the phone connects, it gets the last one of the Mac.
-  Neither is ever emptied. What a password manager marks as secret, files, and texts over 256 KB stay
+  Neither is ever emptied. Over Wi-Fi the Mac sends its own by itself only with the optional companion, which proves that
+  the phone is really yours; without it, use <kbd>Cmd</kbd>+<kbd>V</kbd>. What a password manager marks as secret, files, and texts over 256 KB stay
   on the Mac. Turn it off in the General settings: then the Mac sends its text only with
   <kbd>Cmd</kbd>+<kbd>V</kbd>, and the phone still sends its own
 - <kbd>Cmd</kbd>+<kbd>C</kbd> and <kbd>Cmd</kbd>+<kbd>X</kbd> copy and cut the text selected on the
@@ -130,6 +131,15 @@ Paranza installs it for you. To get it by hand, scan this with an Android 11 pho
 Open the downloaded file, and allow your browser to install apps if Android asks. Then open the Companion: it shows the three
 steps to connect the phone to Paranza, each with a button for the right page of the settings. Paranza gives it the
 permission it needs to work: only the Mac can do that.
+
+## On a Wi-Fi which is not yours
+
+The phone checks that the Mac is the one it was paired with, but adb does not check the phone: on the same Wi-Fi, somebody
+skilled could answer in its place, and receive what you type and the files you send. With Paranza Companion connected, Paranza
+notices it, disconnects, and tells you. Without it, use the cable on a Wi-Fi you do not trust.
+
+For a Mac which you have lost or sold, touch Forget My Macs in the Companion, and remove the Mac from the paired devices of
+Wireless debugging.
 
 ## Testing on a phone
 
@@ -232,13 +242,12 @@ and turn debugging off when you don't need it.
 
 ## License
 
-[Apache License 2.0](LICENSE). `Resources/scrcpy-server` is part of scrcpy, copyright
-Genymobile and Romain Vimont, under the [same license](Resources/LICENSE-scrcpy).
-The home and the pairing are adapted from
-[DroidMirroring](https://github.com/matyle/droidMirroring-mac), copyright 2026 matyle and macDros
-contributors, under the [same license](Resources/LICENSE-droidmirroring); each file taken from it says so.
-The app also contains adb, by the Android Open Source Project, with its notices in `LICENSE-adb`.
-The icons of the shortcuts are Material Icons by Google, under the same license too.
+Copyright 2026 palsoftware. Paranza is free software under the [GNU General Public License, version 3](LICENSE).
 
-Paranza is not affiliated with Google, Genymobile, the scrcpy project or DroidMirroring. Android is a
+It contains parts by others, under the Apache License 2.0. `Resources/scrcpy-server` is part of scrcpy, copyright
+Genymobile and Romain Vimont. The icons of the shortcuts are Material Icons by Google. Some source files are adapted
+from another project, and say so at the top. The licenses are in `Resources/`.
+The app also contains adb, by the Android Open Source Project, with its notices in `LICENSE-adb`.
+
+Paranza is not affiliated with Google, Genymobile or the scrcpy project. Android is a
 trademark of Google LLC.
