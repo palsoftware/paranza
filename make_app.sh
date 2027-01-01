@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Build "Paranza.app" in the given folder (default: this one).
-# Usage: ./make_app.sh [folder]
+# Usage: ./make_app.sh [--notarize] [folder]
+# --notarize is for a release: Apple checks the app, and a zip to download is left beside it. It needs the certificate, and
+# once: xcrun notarytool store-credentials paranza
 set -euo pipefail
 version=0.1.0 # tag the commit as v$version when it is released
+team=LPSNU2T648 # who signs the releases
+notarize=
+if [ "${1:-}" = --notarize ]; then notarize=1; shift; fi
 cd "$(dirname "$0")"
 root="$PWD"
 cd "$OLDPWD" && out="$(cd "${1:-$root}" && pwd)" # fails here if the folder does not exist
 cd "$root"
+# Any other Mac signs without a certificate, which is enough to use the app there
+if security find-identity -v -p codesigning | grep -F "($team)" >/dev/null; then sign="$team"; else sign=-; fi
+[ -z "$notarize" ] || [ "$sign" != - ] || { echo "The certificate of $team is missing: cannot notarize" >&2; exit 1; }
 # adb goes inside the app, so whoever uses it has nothing else to install
 adb="${ADB:-$(PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/Library/Android/sdk/platform-tools" command -v adb || true)}"
 if [ -n "$adb" ]; then
@@ -25,6 +33,8 @@ if [ -n "$adb" ]; then
     # Only a new one: its server may be running, and macOS may keep it out of the network once replaced
     cmp -s "$adb" "$app/Resources/adb" || { rm -f "$app/Resources/adb" && cp "$adb" "$app/Resources/adb"; }
     cp "$license" "$app/Resources/LICENSE-adb"
+elif [ -n "$notarize" ]; then
+    echo "adb not found: a release must contain it" >&2; exit 1
 else
     echo "adb not found: the app will need the one of the Mac where it runs" >&2
 fi
@@ -34,7 +44,7 @@ cat > "$app/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key><string>Paranza</string>
-    <key>CFBundleIdentifier</key><string>local.paranza</string>
+    <key>CFBundleIdentifier</key><string>it.palsoftware.paranza</string>
     <key>CFBundleExecutable</key><string>Paranza</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$build</string>
@@ -52,4 +62,20 @@ cat > "$app/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force -s - "$out/Paranza.app"
+# adb keeps the signature of Google. Only a release needs the time of Apple's server, which needs the network
+timestamp=--timestamp=none
+[ -z "$notarize" ] || timestamp=--timestamp
+codesign --force --options runtime "$timestamp" -s "$sign" "$out/Paranza.app"
+
+[ -n "$notarize" ] || exit 0
+codesign --verify --strict "$out/Paranza.app"
+upload="$(mktemp -d)"
+trap 'rm -rf "$upload"' EXIT
+ditto -c -k --keepParent "$out/Paranza.app" "$upload/Paranza.zip"
+xcrun notarytool submit "$upload/Paranza.zip" --keychain-profile paranza --wait
+xcrun stapler staple "$out/Paranza.app" # fails if Apple refused it: xcrun notarytool log <id> --keychain-profile paranza
+spctl --assess --verbose "$out/Paranza.app"
+zip="$out/Paranza-$version.zip"
+rm -f "$zip"
+ditto -c -k --keepParent "$out/Paranza.app" "$zip"
+echo "Built $zip"

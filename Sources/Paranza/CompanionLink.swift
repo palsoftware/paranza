@@ -60,9 +60,9 @@ final class CompanionLink: ObservableObject {
     }
 
     // Beside the keys of adb, which can do much more, a file only for the user is enough. In the keychain,
-    // macOS would ask the password after each build: the app has no certificate of a developer.
+    // macOS would ask the password after each build made without the certificate of a developer.
     private static let file = URL.applicationSupportDirectory
-        .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.paranza").appendingPathComponent("companions.json")
+        .appendingPathComponent(Bundle.main.bundleIdentifier ?? "it.palsoftware.paranza").appendingPathComponent("companions.json")
 
     private func save() throws {
         let folder = Self.file.deletingLastPathComponent()

@@ -114,6 +114,9 @@ open Paranza.app
 
 To build it somewhere else, pass the folder: `./make_app.sh ~/Desktop`.
 
+The releases are made with `./make_app.sh --notarize`, which needs the certificate of the project. It signs the app, has
+it checked by Apple, and leaves a zip ready to download.
+
 Run the self-test with `Paranza.app/Contents/MacOS/Paranza --self-test`, and add
 `--stats` instead to print the frame rate and the buffer.
 
@@ -207,7 +210,7 @@ After a change, raise `Companion.version`: Paranza then offers the update.
 
 Paranza and the companion talk directly over the Wi-Fi, with TLS. They get to trust each other through adb: Paranza
 learns the certificate of the phone, and gets a secret which the phone asks for at each connection. The Mac keeps it in
-`~/Library/Application Support/local.paranza/companions.json`. When the phone restarts or loses its Wi-Fi, Android turns Wireless debugging
+`~/Library/Application Support/it.palsoftware.paranza/companions.json`. When the phone restarts or loses its Wi-Fi, Android turns Wireless debugging
 off: the companion starts by itself, also before the phone is unlocked, and turns it on again when your Mac asks. It
 does not when you turned it off yourself. While it runs, the phone shows a notification.
 
