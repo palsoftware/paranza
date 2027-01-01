@@ -13,7 +13,17 @@ final class Phones: ObservableObject {
         let level: Level
         let title: String
         let detail: String
+        var asksOnPhone = false // the phone may ask to confirm
         init(_ level: Level, _ title: String, _ detail: String) { (self.level, self.title, self.detail) = (level, title, detail) }
+
+        var pose: MascotLayer.Pose {
+            switch level {
+            case .info: .ready
+            case .working: asksOnPhone ? .pointing : .carrying
+            case .success: .cheering
+            case .warning, .error: .fainted
+            }
+        }
     }
 
     enum Pairing: String, CaseIterable, Identifiable {
@@ -388,15 +398,20 @@ final class Phones: ObservableObject {
 
     private func send(_ file: URL, to phoneID: String, count: String) async throws {
         let app = file.pathExtension.lowercased() == "apk"
-        let title = (app ? "Installing " : "Sending ") + file.lastPathComponent + "…"
+        let name = file == Companion.file ? "Paranza Companion" : file.lastPathComponent
+        var notice = Notice(.working, (app ? "Installing " : "Sending ") + name + "…",
+            app ? (total > 1 ? count + ". " : "") + "If the phone asks, confirm there." : count)
+        notice.asksOnPhone = app
         var reason = ""
         for attempt in 0..<2 { // again if the connection was lost: over Wi-Fi it happens
-            transfer = Notice(.working, title, count)
+            transfer = notice
             guard let device = await waitFor(phoneID) else { throw PhoneError("The phone is not connected anymore.") }
             let phone = ["-s", device.id]
-            let result: (done: Bool, text: String)
+            var result: (done: Bool, text: String)
             if app {
+                _ = try? await Self.ask(phone + ["shell", "input keyevent WAKEUP"]) // or nobody sees what it asks
                 result = try await Self.ask(phone + ["install", "-r", file.path], timeout: nil)
+                if result.done, file == Companion.file { result = try await Self.ask(Companion.allow(serial: device.id)) }
                 if result.done {
                     installed += 1
                     await Task.detached { try? Arrival.tellInstalled(device: device.id) }.value // before the next one
@@ -450,7 +465,8 @@ final class Phones: ObservableObject {
 
     nonisolated static func reason(notSent text: String) -> String {
         if text.contains("No space left") || text.contains("INSUFFICIENT_STORAGE") { return "The phone is full." }
-        if text.contains("USER_RESTRICTED") { return "The phone did not allow it. On a Xiaomi, turn on Install via USB in the developer options." }
+        if text.contains("USER_RESTRICTED") { return "The phone did not allow it. If it asks, confirm there within a few seconds. On a Xiaomi, turn on Install via USB in the developer options." }
+        if text.contains("SecurityException") { return "The phone did not allow it. On a Xiaomi, turn on USB debugging (Security settings) in the developer options." }
         if text.contains("UPDATE_INCOMPATIBLE") { return "The phone has the same app from another author. Remove that one first." }
         if text.contains("PARSE_FAILED") { return "This is not an app which the phone can install." }
         if text.contains("VERSION_DOWNGRADE") { return "The phone has a newer version of this app." }

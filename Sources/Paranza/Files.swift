@@ -145,15 +145,15 @@ final class DropNotice: NSWindow {
             let notice = dropping
                 ? Phones.Notice(.info, "Drop to send to the phone", "Files go to Download › Paranza, and APKs are installed.")
                 : phones.transfer
-            VStack {
-                Spacer()
+            VStack { // at the top: at the bottom Android asks to confirm an installation, and it does not wait
                 if let notice {
-                    NoticeRow(notice: notice)
+                    NoticeRow(notice: notice, pose: notice.pose)
                         .padding(14)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+                Spacer()
             }
-            .padding(EdgeInsets(top: 20, leading: 20, bottom: 44, trailing: 20))
+            .padding(EdgeInsets(top: 44, leading: 20, bottom: 20, trailing: 20))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
                 if dropping { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.accent, lineWidth: 4) }

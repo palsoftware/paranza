@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private let clipboard = ClipboardSync()
     private var lastSerial: String? // once connected: then look for this phone until it is back
     private var delayMeter: DelayMeter? // only if the Playground is installed
+    private var offered: Set<String> = [] // the phones asked about the companion: not again each time the Wi-Fi drops
     private var stopping = false
     private var fullScreen = false // or on the way in or out
     private var canLeaveFullScreen = false // macOS ignores the requests on the way
@@ -140,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @MainActor private func leavePhone() {
         session += 1
+        if let sheet = window.attachedSheet { window.endSheet(sheet) }
         phone?.stop()
         phone = nil
         clipboard.stop()
@@ -189,6 +191,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         self.delayMeter = meter
                         self.captureAudio()
                     }
+                    DispatchQueue.global().async { // the picture must not wait for the answer
+                        guard Companion.offers, Companion.isMissing(serial: phone.serial) else { return }
+                        DispatchQueue.main.async { if self.phone === phone { self.offerCompanion(target, name: phone.name) } }
+                    }
                     readVideo(from: phone, meter)
                     meter?.stop()
                 } else {
@@ -199,6 +205,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 DispatchQueue.main.async { self.disconnected(error.localizedDescription, session) }
             }
         }
+    }
+
+    @MainActor private func offerCompanion(_ device: Device, name: String) {
+        guard window.attachedSheet == nil, offered.insert(device.phoneID).inserted else { return }
+        Companion.offer(over: window, phone: name) { Phones.shared.send([Companion.file], to: device) }
     }
 
     private func captureAudio() {

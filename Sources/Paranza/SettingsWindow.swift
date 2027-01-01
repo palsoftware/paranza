@@ -81,6 +81,7 @@ private struct GeneralPane: View {
     @AppStorage("captureAudio") private var audio = AudioCapture.enabled
     @AppStorage("keyShortcuts") private var keys = KeyShortcuts<NSEvent>.enabled
     @AppStorage(ClipboardSync.enabledKey) private var clipboard = true
+    @AppStorage(Companion.offerKey) private var companion = true
     @State private var clipboardBlocked = ClipboardSync.blocked
 
     var body: some View {
@@ -89,6 +90,7 @@ private struct GeneralPane: View {
                 Toggle("Open the phone as soon as it is found", isOn: $opensAlone)
                 Toggle("Connect again to the phones already paired", isOn: $reconnects)
                     .onChange(of: reconnects) { Phones.shared.schedule() }
+                Toggle("Offer to install Paranza Companion", isOn: $companion)
             }
             Section {
                 Toggle(isOn: toggle(audio, #selector(AppDelegate.toggleAudioCapture))) {

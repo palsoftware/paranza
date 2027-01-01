@@ -34,10 +34,14 @@ struct IconRow: View {
 /// What is happening, or what went wrong
 struct NoticeRow: View {
     let notice: Phones.Notice
+    var pose: MascotLayer.Pose? // the octopus in place of the icon
 
     var body: some View {
         HStack(spacing: 10) {
-            if notice.level == .working {
+            if let pose {
+                Mascot(pose: pose).frame(width: 48, height: 40).id(pose)
+                    .accessibilityElement().accessibilityLabel(notice.level == .error ? "Error" : "")
+            } else if notice.level == .working {
                 ProgressView().controlSize(.small)
             } else {
                 let (icon, color, name): (String, Color, String) = switch notice.level {
@@ -80,9 +84,11 @@ struct SetupGuide: View {
 
 /// The octopus of Paranza
 struct Mascot: NSViewRepresentable {
+    var pose: MascotLayer.Pose?
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        let mascot = MascotLayer()
+        let mascot = pose.map(MascotLayer.init) ?? MascotLayer()
         mascot.backgroundColor = nil
         view.layer = mascot // set before wantsLayer: the view hosts this layer
         view.wantsLayer = true

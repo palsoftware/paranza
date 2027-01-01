@@ -1,12 +1,20 @@
 import AppKit
 
-/// Covers the video while the phone sleeps: an 8-bit octopus dozes, then wakes up and waves
+/// An 8-bit octopus. It covers the video while the phone sleeps: it dozes, then wakes up and waves.
+/// With a pose, it tells in a notice what is happening.
 final class MascotLayer: CALayer {
+    enum Pose: CaseIterable { case ready, carrying, pointing, cheering, fainted }
+
     private static let color = CGColor(red: 1, green: 0.54, blue: 0.4, alpha: 1)
+    private static let colors: [Character: CGColor] = [
+        "#": color, "o": CGColor(red: 0.85, green: 0.63, blue: 0.4, alpha: 1), "-": CGColor(red: 0.95, green: 0.87, blue: 0.7, alpha: 1),
+    ]
     private static let columns = 22
     private static let rows = 18
 
     private let sprite = CALayer()
+    private var pose: Pose?
+    private var images: [CGImage] { pose.flatMap { Self.poses[$0] } ?? Self.frames }
 
     override init() {
         super.init()
@@ -16,13 +24,20 @@ final class MascotLayer: CALayer {
         addSublayer(sprite)
     }
 
+    convenience init(pose: Pose) {
+        self.init()
+        self.pose = pose
+        sprite.contents = images[0]
+    }
+
     override init(layer: Any) { super.init(layer: layer) }
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func layoutSublayers() {
         // Whole pixels only, so that they all have the same size
-        let scale = max(1, (bounds.width * 0.5 / CGFloat(Self.columns)).rounded(.down))
-        let size = CGSize(width: CGFloat(Self.columns) * scale, height: CGFloat(Self.rows) * scale)
+        let (columns, rows) = (CGFloat(images[0].width), CGFloat(images[0].height))
+        let scale = max(1, (bounds.width * (pose == nil ? 0.5 : 1) / columns).rounded(.down))
+        let size = CGSize(width: columns * scale, height: rows * scale)
         sprite.frame = CGRect(
             x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
             width: size.width, height: size.height)
@@ -32,16 +47,18 @@ final class MascotLayer: CALayer {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         // Played by the window server, so it costs nothing to the app
         let animation = CAKeyframeAnimation(keyPath: "contents")
-        animation.values = Self.frames
+        animation.values = images
         animation.calculationMode = .discrete
-        animation.duration = Double(Self.frames.count) * 0.25
-        animation.repeatCount = .infinity
+        animation.duration = Double(images.count) * 0.25
+        animation.repeatCount = pose == .cheering ? 1 : .infinity
         sprite.add(animation, forKey: "mascot")
     }
 
     func stop() { sprite.removeAllAnimations() }
 
-    // MARK: Drawing. "#" is lit, "." is dark, a space leaves what is behind
+    // MARK: Drawing. "#" is lit, "." is dark, "o" and "-" are the parcel, a space leaves what is behind
+
+    private typealias Part = (lines: [String], left: Int, top: Int)
 
     private static let head = [
         "    ######    ",
@@ -61,6 +78,9 @@ final class MascotLayer: CALayer {
     private static let closedEyes = ["...  ..."]
     private static let openEyes = ["..    ..", "..    ..", "..    .."]
     private static let raisedArms = [["  ##", "  ##", " ## ", "##  "], ["    ", "  ##", "####", "##  "]]
+    private static let crossedEyes = [". .  . .", " .    . ", ". .  . ."]
+    private static let loweredArm = ["##  ", "####", "  ##", "  ##", "  ##"]
+    private static let parcel = ["oooo--oooo", "oooo--oooo", "oooo--oooo", "oooooooooo"]
     private static let smallZ = ["###", " # ", "###"]
     private static let bigZ = ["####", "  # ", " #  ", "####"]
 
@@ -82,14 +102,42 @@ final class MascotLayer: CALayer {
         return (0..<12).map(sleeping) + (0..<8).map(waving)
     }()
 
-    private static func image(_ parts: [([String], Int, Int)]) -> CGImage {
+    /// The first image of each is also the one which stays still
+    static let poses = Dictionary(uniqueKeysWithValues: Pose.allCases.map { pose in
+        (pose, (0..<(pose == .cheering ? 8 : pose == .fainted ? 6 : 2)).map { image(parts(of: pose, step: $0), columns: 24, rows: 20) })
+    })
+
+    private static func parts(of pose: Pose, step: Int) -> [Part] {
+        let (odd, top) = (step % 2, pose == .carrying ? 5 : 7)
+        let arm = raisedArms[pose == .carrying ? 0 : odd]
+        let otherArm = arm.map { String($0.reversed()) }
+        switch pose {
+        case .ready:
+            return [(head, 5, 5), (legs[0], 5, 14), (openEyes, 8, 8), (arm, 18, top), (otherArm, 2, top)]
+        case .carrying:
+            return [
+                (parcel, 7, 1 + odd), (head, 5, 5 + odd), (legs[odd], 5, 14), (openEyes, 8, 8 + odd),
+                (arm, 18, top + odd), (otherArm, 2, top + odd),
+            ]
+        case .pointing:
+            return [(head, 5, 5), (legs[0], 5, 14), (openEyes, 8, 9), (loweredArm, 18, 9 + odd * 2)]
+        case .cheering:
+            let jump = step % 4 == 1 ? 3 : 0
+            return [(head, 5, 5 - jump), (legs[odd], 5, 14 - jump), (openEyes, 8, 8 - jump), (arm, 18, top - jump)]
+        case .fainted:
+            let breath = step / 3
+            return [(legs[0], 5, 15), (head, 5, 6 + breath), (crossedEyes, 8, 10 + breath)]
+        }
+    }
+
+    private static func image(_ parts: [Part], columns: Int = columns, rows: Int = rows) -> CGImage {
         let context = CGContext(
             data: nil, width: columns, height: rows, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         for (lines, left, top) in parts {
             for (y, line) in lines.enumerated() {
                 for (x, pixel) in line.enumerated() where pixel != " " {
-                    context.setFillColor(pixel == "#" ? color : .black)
+                    context.setFillColor(colors[pixel] ?? .black)
                     context.fill(CGRect(x: left + x, y: rows - 1 - top - y, width: 1, height: 1))
                 }
             }

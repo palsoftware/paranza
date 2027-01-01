@@ -27,6 +27,8 @@ catch. Here they are your phone and your Mac.
   picture and the sound together, or you can choose how long in the settings
 - The sound of the phone plays on the Mac, in time with the picture, and not on the
   phone. The speaker in the bar turns it off, to leave the sound on the phone. It needs Android 11
+- Paranza offers to install its Companion on the phone. When the phone restarts, Android turns off Wireless
+  debugging: open Paranza Companion on the phone to turn it on again, and Paranza connects by itself
 - When the connection drops, Paranza looks for the phone until it is back; the mascot waits with you
 - Click to tap, click and drag to swipe, right-click to go back
 - Fast and long swipes are shortcuts; the others turn pages, scroll lists and drag. Choose how fast
@@ -149,6 +151,7 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `HelpWindow.swift` | The gestures, the keys, and how to prepare a phone |
 | `Files.swift` | Files dropped on a window, and their names on the phone |
 | `Arrival.swift` | The notification on the phone about what has arrived |
+| `Companion.swift` | Offers the companion app for the phone |
 | `Phones.swift` | Which phones there are; pairs them, connects them again, sends them files |
 | `Device.swift` | The phones as adb sees them |
 | `Wireless.swift` | Finds the phones on the Wi-Fi network |
@@ -166,7 +169,7 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `Swipe.swift` | Turns two fingers on the trackpad into touches |
 | `Sound.swift` | Plays the sound of the phone |
 | `PhoneView.swift` | Video layer, mouse, trackpad and keyboard |
-| `Mascot.swift` | The octopus shown while the phone sleeps |
+| `Mascot.swift` | The octopus shown while the phone sleeps, and in the notices over the phone |
 | `Placement.swift` | Size and position of the window |
 | `Turn.swift` | The phone which turns when it is rotated |
 | `SelfTest.swift` | The self-test |
@@ -177,6 +180,10 @@ Everything on the Mac side is written in Swift with system frameworks only.
 The notification comes from `Resources/notify.jar`, a few KB which adb copies to the phone, runs as
 its own shell and deletes. That is why Android may call the sender "Shell". Its source is
 `notify/Notify.java`: build it again with `notify/build.sh`, which needs the Android SDK and a JDK.
+
+The companion is `Resources/companion.apk`. adb installs it and gives it one permission, to change the protected
+settings of Android: it uses it only for Wireless debugging. Its source is in `companion/`: build it again with
+`companion/build.sh`, which needs the Android SDK and a JDK. Remove it like any other app.
 
 The client and the server must have the same version. To update the server, replace
 `Resources/scrcpy-server`, change `serverVersion` in `Phone.swift`, and check the protocol
