@@ -17,7 +17,7 @@ final class Phones: ObservableObject {
     }
 
     enum Pairing: String, CaseIterable, Identifiable {
-        case nearby = "Nearby", qr = "QR code", code = "Pairing code", manual = "IP address"
+        case nearby = "Nearby", qr = "QR Code", code = "Pairing Code", manual = "IP Address"
         var id: Self { self }
     }
 
@@ -30,7 +30,7 @@ final class Phones: ObservableObject {
     @Published private(set) var pairedHost: String? // paired, but its port is unknown: the user has to write it
     @Published var notice: Notice?
     @Published var transfer: Notice?
-    @Published var pairing: Pairing? // the sheet
+    @Published var pairing: Pairing? { didSet { schedule() } } // the sheet
     @Published var opened: String? // the phoneID of the phone in the window
     @Published var chosen: String? // in the home, when there are several
     @Published var dropping: NSWindow? // where the user is about to drop files
@@ -58,6 +58,13 @@ final class Phones: ObservableObject {
     var connections: [WirelessEndpoint] { endpoints.filter { $0.kind == .connect } }
     var candidates: [WirelessEndpoint] { endpoints.filter { $0.kind == .pairing } }
 
+    /// Already paired and on the network, but not connected, not even with the cable
+    var available: [WirelessEndpoint] {
+        connections.filter { endpoint in
+            isKnown(endpoint) && device(endpoint) == nil && !online.contains { endpoint.service.hasPrefix("adb-\($0.serial)-") }
+        }
+    }
+
     func device(_ endpoint: WirelessEndpoint) -> Device? {
         guard let device = all.first(where: { $0.state == .online && endpoint.matches($0) }) else { return nil }
         return online.first { $0.phoneID == device.phoneID && $0.wireless }
@@ -78,6 +85,9 @@ final class Phones: ObservableObject {
         }
         refresh()
     }
+
+    /// Opens the sheet: with the phones found, or with the QR code if there is none
+    func addPhone() { pairing = online.isEmpty && connections.isEmpty ? .qr : .nearby }
 
     func refresh() {
         guard !busy else { return }
@@ -125,16 +135,37 @@ final class Phones: ObservableObject {
     }
     func isKnown(_ endpoint: WirelessEndpoint) -> Bool { known.contains(endpoint.id) }
 
+    /// On the network a phone has only a code: its name is the one of the last time it was connected
+    func name(_ endpoint: WirelessEndpoint) -> String {
+        names[endpoint.id] ?? (isKnown(endpoint) ? "Paired phone" : endpoint.service)
+    }
+    private var names: [String: String] {
+        get { defaults.dictionary(forKey: "wirelessNames") as? [String: String] ?? [:] }
+        set { if newValue != names { defaults.set(newValue, forKey: "wirelessNames") } }
+    }
+
     private func rememberServices() {
-        let accepted = connections.filter { endpoint in all.contains { $0.state == .online && endpoint.matches($0) } }
-        known.formUnion(accepted.map(\.id))
+        for endpoint in connections {
+            guard let device = all.first(where: { $0.state == .online && endpoint.matches($0) }) else { continue }
+            known.insert(endpoint.id)
+            names[endpoint.id] = device.name
+        }
     }
 
     private var next: WirelessEndpoint? {
-        guard reconnects, !busy, online.isEmpty else { return nil }
-        return connections
+        guard reconnects, !busy else { return nil }
+        return Self.next(of: connections, sheet: pairing != nil, known: known, suspended: suspended, devices: devices, attempts: attempts)
+    }
+
+    nonisolated static func next(
+        of endpoints: [WirelessEndpoint], sheet: Bool, known: Set<String>, suspended: Set<String>, devices: [Device],
+        attempts: [String: Int]
+    ) -> WirelessEndpoint? {
+        // In the sheet, each attempt would clear the code which the user is writing
+        guard !sheet, !devices.contains(where: { $0.state == .online }) else { return nil }
+        return endpoints
             .filter { endpoint in
-                isKnown(endpoint) && !suspended.contains(endpoint.id)
+                known.contains(endpoint.id) && !suspended.contains(endpoint.id)
                     && !devices.contains { $0.state == .unauthorized && endpoint.matches($0) }
             }
             .min { attempts[$0.address, default: 0] < attempts[$1.address, default: 0] }
@@ -159,7 +190,7 @@ final class Phones: ObservableObject {
         suspended.formUnion(connections.filter { endpoint in same.contains(where: endpoint.matches) }.map(\.id))
         retry?.cancel()
         DispatchQueue.global().async { for device in same { _ = try? Adb.run("disconnect", device.id) } }
-        notice = Notice(.info, "\(device.name) is disconnected", "Choose it in Wireless Phones to connect it again.")
+        notice = Notice(.info, "\(device.name) is disconnected", "It stays so until you connect it again.")
     }
 
     // MARK: Pairing and connecting
@@ -169,6 +200,7 @@ final class Phones: ObservableObject {
     func cancel() {
         if let target { suspended.insert(target.id) }
         action?.cancel()
+        mayOpenAlone = false // adb goes on, and may still connect
         (action, target, busy) = (nil, nil, false)
         notice = Notice(.info, "Stopped", "Choose a phone to try again.")
     }
@@ -299,11 +331,15 @@ final class Phones: ObservableObject {
             return
         }
         for promise in promises {
-            awaited += promise.fileNames.isEmpty ? 1 : promise.fileNames.count
+            awaited += 1
+            var counted = false
             if !isSending { transfer = Notice(.working, "Getting the files…", "") }
             promise.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: .main) { file, error in
                 MainActor.assumeIsolated {
                     let phones = Phones.shared
+                    // One promise may bring several files, and it tells how many only now
+                    if !counted { phones.awaited += max(promise.fileNames.count, 1) - 1 }
+                    counted = true
                     phones.awaited = max(phones.awaited - 1, 0)
                     if let error {
                         phones.failures.append("\(file.lastPathComponent): \(error.localizedDescription)")

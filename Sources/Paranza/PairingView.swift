@@ -7,7 +7,6 @@ import SwiftUI
 /// Adds a phone over Wi-Fi: one nearby, with a QR code, with the code of the phone, or by address
 struct PairingView: View {
     @ObservedObject private var phones = Phones.shared
-    @AppStorage(Phones.reconnectsKey) private var reconnects = true
     @State var mode: Phones.Pairing
 
     @State private var selection: String?
@@ -27,25 +26,23 @@ struct PairingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(EdgeInsets(top: 18, leading: 22, bottom: 12, trailing: 22))
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    switch mode {
-                    case .nearby: nearby
-                    case .qr: qr
-                    case .code: withCode
-                    case .manual: manual
-                    }
+            header.padding([.horizontal, .top], 20)
+            Form {
+                switch mode {
+                case .nearby: nearby
+                case .qr: qr
+                case .code: withCode
+                case .manual: manual
                 }
-                .padding(EdgeInsets(top: 14, leading: 22, bottom: 14, trailing: 22))
             }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden) // or it is lighter than the rest of the sheet
             .disabled(phones.busy)
             Divider()
-            footer.padding(EdgeInsets(top: 13, leading: 22, bottom: 13, trailing: 22))
+            footer.padding(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
         }
-        .background(Theme.canvas)
-        .frame(width: 600, height: 460)
+        .frame(width: 560, height: 450)
+        .tint(Theme.accent)
         .onChange(of: mode) { _, mode in
             (code, selection, scanned) = ("", nil, false)
             if phones.pairedHost == nil || mode != .manual { phones.clearNotice() }
@@ -55,8 +52,12 @@ struct PairingView: View {
         .onChange(of: phones.busy) { _, busy in
             guard !busy else { return }
             code = ""
-            // A code which did not work is not valid anymore
-            if scanned, phones.notice?.level == .error { (qrName, password, scanned) = (Self.newName(), Self.newPassword(), false) }
+            // A code which did not work, or was stopped, is not valid anymore
+            if scanned, phones.notice?.level != .success {
+                (qrName, password, scanned) = (Self.newName(), Self.newPassword(), false)
+            } else {
+                checkScanned() // the phone may have scanned it meanwhile
+            }
         }
         .onChange(of: phones.pairedHost) { _, host in
             if let host { (mode, firstTime, address) = (.manual, false, host + ":") }
@@ -64,15 +65,11 @@ struct PairingView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 3) {
-                    SmallLabel("Settings › Developer options › Wireless debugging")
-                    Text("Wireless Phones").font(.system(size: 22, weight: .heavy)).foregroundStyle(Theme.ink)
-                }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Add a Phone").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button { phones.refresh() } label: { Label("Search Again", systemImage: "arrow.clockwise") }
-                    .buttonStyle(PillStyle(height: 30))
             }
             Picker("How to connect", selection: $mode) {
                 ForEach(Phones.Pairing.allCases) { Text($0.rawValue).tag($0) }
@@ -86,151 +83,122 @@ struct PairingView: View {
     // MARK: The four ways
 
     @ViewBuilder private var nearby: some View {
-        Tile(padding: 14) {
-            SwitchRow(title: "Connect again to the phones I have paired", on: reconnects) {
-                reconnects.toggle()
-                phones.schedule()
-            }
-        }
         let online = phones.online.filter(\.wireless)
         let others = phones.connections.filter { phones.device($0) == nil }
         if online.isEmpty, others.isEmpty {
-            Tile(padding: 20) {
-                VStack(spacing: 10) {
-                    Image(systemName: "wifi").font(.system(size: 28, weight: .semibold)).foregroundStyle(Theme.ink2)
-                    Text(phones.searching ? "Looking for phones…" : "No phone with Wireless debugging on")
-                        .font(.system(size: 15, weight: .heavy)).foregroundStyle(Theme.ink)
+            Section {
+                VStack(spacing: 8) {
+                    Image(systemName: "wifi").font(.largeTitle).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(phones.searching ? "Looking for phones…" : "No phone with Wireless debugging on").font(.headline)
                     Text("Turn on Wireless debugging in the developer options of the phone, on the same Wi-Fi network as this Mac.")
-                        .font(.system(size: 12.5)).foregroundStyle(Theme.ink2).multilineTextAlignment(.center)
-                    Button("Pair with a QR Code") { mode = .qr }.buttonStyle(PillStyle(main: true)).padding(.top, 4)
+                        .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    Button("Pair with a QR Code") { mode = .qr }.padding(.top, 4)
                 }
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity).padding(.vertical, 12)
             }
-        }
-        ForEach(online) { device in
-            row(device.name, phones.address(device)) {
-                Label("Connected", systemImage: "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .bold)).foregroundStyle(.green)
-            }
-        }
-        ForEach(others) { endpoint in
-            row(phones.isKnown(endpoint) ? "Paired phone" : endpoint.service, endpoint.address) {
-                Button("Connect") { phones.connect(endpoint) }.buttonStyle(PillStyle(main: true))
+        } else {
+            Section {
+                ForEach(online) { device in
+                    HStack {
+                        IconRow(icon: "smartphone", title: device.name, detail: phones.address(device))
+                        Spacer()
+                        Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(others) { endpoint in
+                    let name = phones.name(endpoint)
+                    HStack {
+                        IconRow(icon: "smartphone", title: name, detail: endpoint.address)
+                        Spacer()
+                        Button("Connect") { phones.connect(endpoint) }.accessibilityLabel("Connect \(name), \(endpoint.address)")
+                    }
+                }
             }
         }
     }
 
     private var qr: some View {
-        Tile {
+        Section {
             HStack(spacing: 18) {
                 Image(nsImage: qrImage)
                     .interpolation(.none).resizable().scaledToFit()
                     .frame(width: 170, height: 170)
                     .padding(10)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(.white, in: RoundedRectangle(cornerRadius: 8)) // a phone reads it only on white
                     .accessibilityLabel("QR code to pair the phone")
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Scan it with the phone").font(.system(size: 16, weight: .heavy)).foregroundStyle(Theme.ink)
+                    Text("Scan it with the phone").font(.headline)
                     Text("""
                         1. Open **Settings › Developer options › Wireless debugging**
                         2. Turn it on, and touch its name to open its page
                         3. Choose **Pair device with QR code**
                         """)
-                        .font(.system(size: 12.5)).lineSpacing(4).foregroundStyle(Theme.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                     Text("No developer options? In About phone, touch the build number 7 times. On a Xiaomi, the OS version.")
-                        .font(.system(size: 11.5)).foregroundStyle(Theme.ink2)
+                        .font(.callout).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .padding(.vertical, 6)
         }
     }
 
     private var withCode: some View {
-        Tile(padding: 16) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("In Wireless debugging, choose **Pair device with pairing code**, and keep that window open.")
-                    .font(.system(size: 13.5)).foregroundStyle(Theme.ink)
-                if phones.candidates.isEmpty {
-                    HStack {
-                        Text("Waiting for the phone…").font(.system(size: 12.5)).foregroundStyle(Theme.ink2)
-                        Spacer()
-                        Button("Write the Address") { (mode, firstTime) = (.manual, true) }.buttonStyle(PillStyle(height: 30))
-                    }
+        Section {
+            if phones.candidates.isEmpty {
+                LabeledContent("Waiting for the phone…") {
+                    Button("Write the Address") { (mode, firstTime) = (.manual, true) }
                 }
-                ForEach(phones.candidates) { endpoint in
-                    HStack {
-                        Text(endpoint.address).font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundStyle(Theme.ink)
-                        Spacer()
-                        Button(selected == endpoint ? "Selected" : "Select") { (selection, code) = (endpoint.id, "") }
-                            .buttonStyle(PillStyle(height: 28)).disabled(selected == endpoint)
-                    }
-                }
-                HStack {
-                    codeField
-                    Spacer()
-                    pairButton(selected)
+            } else {
+                Picker("Phone", selection: Binding(get: { selected?.id }, set: { (selection, code) = ($0, "") })) {
+                    if selected == nil { Text("Choose").tag(String?.none) }
+                    ForEach(phones.candidates) { Text($0.address).tag(String?.some($0.id)) }
                 }
             }
+            codeField
+            pairButton(selected)
+        } header: {
+            Text("In Wireless debugging, choose “Pair device with pairing code”, and keep that window open.")
+                .font(.body).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var manual: some View {
-        Tile(padding: 16) {
-            VStack(alignment: .leading, spacing: 14) {
-                Picker("The phone", selection: $firstTime) {
-                    Text("Already paired").tag(false)
-                    Text("First time, with a code").tag(true)
-                }
-                .pickerStyle(.segmented).labelsHidden()
-                Text(firstTime ? "The address and port shown together with the code" : "The address and port at the top of the Wireless debugging page")
-                    .font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.ink)
-                TextField("192.168.1.8:37531", text: $address)
-                    .textFieldStyle(.roundedBorder).font(.system(size: 13, design: .monospaced)).controlSize(.large)
-                    .accessibilityLabel("Address and port")
-                HStack {
-                    if firstTime { codeField }
-                    Spacer()
-                    if firstTime {
-                        pairButton(WirelessEndpoint.parse(address, kind: .pairing))
-                    } else {
-                        let endpoint = WirelessEndpoint.parse(address)
-                        Button("Connect") { if let endpoint { phones.connect(endpoint) } }
-                            .buttonStyle(PillStyle(main: true)).keyboardShortcut(.defaultAction).disabled(endpoint == nil)
-                    }
-                }
+        Section {
+            Picker("The phone is", selection: $firstTime) {
+                Text("Already paired").tag(false)
+                Text("New, with a code").tag(true)
             }
+            TextField("Address and port", text: $address, prompt: Text("192.168.1.8:37531")).monospacedDigit()
+            if firstTime {
+                codeField
+                pairButton(WirelessEndpoint.parse(address, kind: .pairing))
+            } else {
+                let endpoint = WirelessEndpoint.parse(address)
+                mainButton("Connect") { if let endpoint { phones.connect(endpoint) } }.disabled(endpoint == nil)
+            }
+        } footer: {
+            Text(firstTime ? "They are shown together with the code." : "They are at the top of the Wireless debugging page.")
+                .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     // MARK: Pieces
 
-    private func row(_ name: String, _ address: String, @ViewBuilder control: () -> some View) -> some View {
-        let control = control()
-        return Tile(padding: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: "smartphone").font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.accent)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(name).font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.ink).lineLimit(1)
-                    Text(address).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.ink2).lineLimit(1)
-                }
-                Spacer()
-                control
-            }
-        }
-    }
-
     private var codeField: some View {
-        TextField("6-digit code", text: $code)
-            .textFieldStyle(.roundedBorder).font(.system(size: 13, design: .monospaced)).controlSize(.large)
-            .frame(width: 136)
+        TextField("Pairing code", text: $code, prompt: Text("6 digits")).monospacedDigit()
             .onChange(of: code) { _, value in code = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6)) }
     }
 
     private func pairButton(_ endpoint: WirelessEndpoint?) -> some View {
-        Button("Pair and Connect") { if let endpoint { phones.pair(endpoint, code: code) } }
-            .buttonStyle(PillStyle(main: true)).keyboardShortcut(.defaultAction)
+        mainButton("Pair and Connect") { if let endpoint { phones.pair(endpoint, code: code) } }
             .disabled(endpoint == nil || code.count != 6)
+    }
+
+    private func mainButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     /// The phone which has scanned the code announces itself with the name written in it
@@ -254,15 +222,14 @@ struct PairingView: View {
             NoticeRow(notice: phones.notice ?? hint)
             Spacer(minLength: 8)
             if phones.busy {
-                Button("Stop") { phones.cancel() }.buttonStyle(PillStyle(height: 30)).keyboardShortcut(.cancelAction)
+                Button("Stop") { phones.cancel() }.keyboardShortcut(.cancelAction)
             } else {
                 if phones.denied {
-                    Button("Open Settings") {
+                    Button("Open System Settings") {
                         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!)
                     }
-                    .buttonStyle(PillStyle(height: 30))
                 }
-                Button("Done") { phones.pairing = nil }.buttonStyle(PillStyle(height: 30)).keyboardShortcut(.cancelAction)
+                Button("Done") { phones.pairing = nil }.keyboardShortcut(.cancelAction)
             }
         }
         .frame(minHeight: 36)

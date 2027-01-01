@@ -44,8 +44,7 @@ final class FingertipWindow: NSWindow {
 /// For debugging: where Paranza really touches the phone, which can differ from the fingertip
 final class TouchMarkerLayer: CALayer {
     static var enabled: Bool {
-        get { UserDefaults.standard.object(forKey: "debugPointer") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "debugPointer") }
+        UserDefaults.standard.object(forKey: "debugPointer") as? Bool ?? true
     }
 
     override init() {

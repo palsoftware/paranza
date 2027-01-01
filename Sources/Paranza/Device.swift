@@ -15,7 +15,6 @@ struct Device: Identifiable, Hashable {
 
     var phoneID: String { ["", "unknown", "0123456789abcdef"].contains(serial.lowercased()) ? id : serial }
     var wireless: Bool { id.contains(":") || id.contains("._adb") }
-    var link: String { wireless ? "Wi-Fi" : "USB" }
 
     /// The answer of "host:track-devices-l"
     static func parse(_ list: String) -> [Device] {
@@ -61,7 +60,9 @@ struct Device: Identifiable, Hashable {
                             guard device.state == .online else { return device }
                             if let same = known[device.id] { return same }
                             var device = device
-                            if let answer = try? Adb.run("-s", device.id, "shell", question) {
+                            func ask() throws -> String { try Adb.run("-s", device.id, "shell", question) }
+                            // Twice: without an answer, the same phone would look like another one
+                            if let answer = (try? ask()) ?? (try? ask()) {
                                 device.complete(with: answer)
                                 known[device.id] = device
                             }

@@ -16,16 +16,16 @@ final class TitleBar: NSWindow {
     private let audio = NSButton(image: NSImage(), target: nil, action: #selector(AppDelegate.toggleAudioCapture))
 
     func showAudioCapture(_ on: Bool) {
-        let label = on ? "Capture Audio is on: the sound plays on the Mac" : "Capture Audio is off: the sound stays on the phone"
-        audio.image = NSImage(systemSymbolName: on ? "speaker.wave.2.fill" : "speaker.slash", accessibilityDescription: label)
-        audio.alphaValue = on ? 1 : 0.4
+        let label = on ? "Leave the sound on the phone" : "Play the sound of the phone on this Mac"
+        audio.image = NSImage(systemSymbolName: on ? "speaker.wave.2.fill" : "speaker.slash.fill", accessibilityDescription: label)
+        audio.contentTintColor = on ? .labelColor : .secondaryLabelColor
         audio.toolTip = label
     }
 
     func showKeyShortcuts(_ on: Bool) {
         let label = on ? "Turn off the keyboard shortcuts (⌘K)" : "Turn on the keyboard shortcuts (⌘K)"
         keys.image = NSImage(systemSymbolName: on ? "keyboard.fill" : "keyboard", accessibilityDescription: label)
-        keys.alphaValue = on ? 1 : 0.4
+        keys.contentTintColor = on ? .labelColor : .secondaryLabelColor
         keys.toolTip = label
     }
 
@@ -57,6 +57,7 @@ final class TitleBar: NSWindow {
         bar.state = .active
         bar.wantsLayer = true
         bar.layer?.cornerRadius = 10
+        bar.layer?.cornerCurve = .continuous
         contentView = bar
         bar.addTrackingArea(NSTrackingArea(
             rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
@@ -75,16 +76,19 @@ final class TitleBar: NSWindow {
         let settings = NSButton(
             image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: "Settings")!,
             target: nil, action: #selector(AppDelegate.showSettings)) // found through the app delegate
-        settings.isBordered = false
-        settings.toolTip = "Settings"
+        settings.toolTip = "Settings (⌘,)"
         let phones = NSButton(
             image: NSImage(systemSymbolName: "house", accessibilityDescription: "Your phones")!,
             target: nil, action: #selector(AppDelegate.showPhones))
-        phones.isBordered = false
         phones.toolTip = "Your phones (⌘0)"
-        display.isBordered = false
-        keys.isBordered = false
-        audio.isBordered = false
+        for button in [phones, keys, audio, display, settings] {
+            button.isBordered = false
+            button.symbolConfiguration = .init(pointSize: 13, weight: .regular)
+            button.contentTintColor = .labelColor
+            // The symbols have different widths: the same one for all, or they move when one changes
+            button.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        }
         showAudioCapture(AudioCapture.enabled)
         showKeyShortcuts(KeyShortcuts<NSEvent>.enabled)
         defer { displayOff = nil } // in a defer, to also set the icon
@@ -100,11 +104,11 @@ final class TitleBar: NSWindow {
         NSLayoutConstraint.activate([
             close.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: 10),
             minimize.leadingAnchor.constraint(equalTo: close.trailingAnchor, constant: 6),
-            phones.leadingAnchor.constraint(equalTo: minimize.trailingAnchor, constant: 10),
-            settings.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -10),
-            display.trailingAnchor.constraint(equalTo: settings.leadingAnchor, constant: -10),
-            audio.trailingAnchor.constraint(equalTo: display.leadingAnchor, constant: -10),
-            keys.trailingAnchor.constraint(equalTo: audio.leadingAnchor, constant: -10),
+            phones.leadingAnchor.constraint(equalTo: minimize.trailingAnchor, constant: 8),
+            settings.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -8),
+            display.trailingAnchor.constraint(equalTo: settings.leadingAnchor, constant: -4),
+            audio.trailingAnchor.constraint(equalTo: display.leadingAnchor, constant: -4),
+            keys.trailingAnchor.constraint(equalTo: audio.leadingAnchor, constant: -4),
             title.trailingAnchor.constraint(lessThanOrEqualTo: keys.leadingAnchor, constant: -8),
             centered,
             title.leadingAnchor.constraint(greaterThanOrEqualTo: phones.trailingAnchor, constant: 8),

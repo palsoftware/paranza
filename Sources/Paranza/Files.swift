@@ -150,8 +150,7 @@ final class DropNotice: NSWindow {
                 if let notice {
                     NoticeRow(notice: notice)
                         .padding(14)
-                        .background(Theme.tile, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.line))
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
             .padding(EdgeInsets(top: 20, leading: 20, bottom: 44, trailing: 20))

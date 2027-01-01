@@ -29,8 +29,11 @@ enum ControlMessage {
     /// The phone sees a physical keyboard until the server ends. It never types: the text goes with
     /// the other messages, in the layout of the Mac.
     case plugKeyboard(name: String)
-    /// Set the phone clipboard, then paste it
-    case paste(String)
+    /// Set the phone clipboard, then paste it if the user has asked for it now. The phone sends the
+    /// number back; 0 for none
+    case clipboard(String, SharedClipboard.Use, number: UInt64 = 0)
+    /// Ask for the text in the clipboard. Only for a server which does not send it at every change
+    case readClipboard
     /// Press Copy or Cut on the phone: the text comes back when its clipboard changes
     case copy(cut: Bool)
 
@@ -85,9 +88,11 @@ enum ControlMessage {
             let device: [UInt8] = [0, 1, 0, 0, 0, 1]
             let head: [UInt8] = [12] + device + [UInt8(name.count)] + name
             return head + be(UInt16(Self.keyboardDescriptor.count)) + Self.keyboardDescriptor
-        case let .paste(text):
-            // Sequence 0: no acknowledgement
-            return [9] + be(UInt64(0)) + [1] + be(UInt32(text.utf8.count)) + text.utf8
+        case let .clipboard(text, use, number):
+            let paste = use == .pasted || use == .typed
+            return [9] + be(number) + [paste ? 1 : 0] + be(UInt32(text.utf8.count)) + text.utf8
+        case .readClipboard:
+            return [8, 0]
         case let .copy(cut):
             return [8, cut ? 2 : 1]
         }
@@ -102,7 +107,7 @@ enum ControlMessage {
             return scalars[0].isASCII && (scalars.count == 1 || scalars.count == 2 && accents.contains(scalars[1]))
         }
         guard typeable, text.utf8.count <= maxTextLength else {
-            return text.utf8.count <= maxPasteLength ? [.paste(text)] : []
+            return text.utf8.count <= maxPasteLength ? [.clipboard(text, .typed)] : []
         }
         // The server expects one character per accented letter
         return [.text(text.precomposedStringWithCanonicalMapping)]
@@ -122,17 +127,22 @@ enum ControlMessage {
     }
 }
 
-/// The next text copied on the phone, among the messages which come back from the server (see
+enum ClipboardNews: Equatable {
+    case copied(String) // on the phone, or a text of ours which comes back
+    case received(UInt64) // the text with this number
+}
+
+/// The next news about the clipboard, among the messages which come back from the server (see
 /// app/src/device_msg.c in scrcpy 5.2); nil once disconnected
-func nextCopiedText(_ read: (Int) -> [UInt8]?) -> String? {
+func nextClipboardNews(_ read: (Int) -> [UInt8]?) -> ClipboardNews? {
     func number(_ length: Int) -> Int? { read(length)?.reduce(0) { $0 << 8 | Int($1) } }
     while let type = number(1) {
         switch type {
         case 0:
             guard let length = number(4), length <= 1 << 18, let text = read(length) else { return nil }
-            return String(decoding: text, as: UTF8.self)
-        case 1: // a paste was received
-            guard read(8) != nil else { return nil }
+            return .copied(String(decoding: text, as: UTF8.self))
+        case 1:
+            return number(8).map { .received(UInt64($0)) }
         case 2: // the lights of the keyboard
             guard read(2) != nil, let length = number(2), read(length) != nil else { return nil }
         default: return nil

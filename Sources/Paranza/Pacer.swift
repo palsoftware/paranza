@@ -6,18 +6,14 @@ import Foundation
 final class Pacer {
     /// Seconds, chosen in the settings. With the default one, almost no frame arrives too late.
     static var buffer: Double {
-        get {
-            let saved = UserDefaults.standard.object(forKey: "videoBuffer") as? Double ?? 0.12
-            return min(max(saved, buffers.lowerBound), buffers.upperBound)
-        }
-        set { UserDefaults.standard.set(newValue, forKey: "videoBuffer") }
+        let saved = UserDefaults.standard.object(forKey: "videoBuffer") as? Double ?? 0.12
+        return min(max(saved, buffers.lowerBound), buffers.upperBound)
     }
     static let buffers = 0.0...1.0
 
     /// Follow the Wi-Fi, instead of the buffer chosen in the settings
     static var automatic: Bool {
-        get { UserDefaults.standard.object(forKey: "automaticBuffer") as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: "automaticBuffer") }
+        UserDefaults.standard.object(forKey: "automaticBuffer") as? Bool ?? true
     }
     static let automaticBuffers = 0.08...0.5
     private static let window = 10.0

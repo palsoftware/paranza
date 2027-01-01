@@ -12,12 +12,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private lazy var settings = SettingsWindow()
     private var placed = false // by the user, now or the last time
     private lazy var home = HomeWindow()
+    private lazy var help = HelpWindow()
     private lazy var dropNotice = DropNotice()
     private var dropped: AnyCancellable?
     private var target: Device? // the phone chosen in the home
     private var session = 0 // changes when a phone is opened or closed: what was going on for the one before must stop
     private var phone: Phone?
     private var audio: AudioCapture?
+    private let clipboard = ClipboardSync()
     private var lastSerial: String? // once connected: then look for this phone until it is back
     private var delayMeter: DelayMeter? // only if the Playground is installed
     private var stopping = false
@@ -27,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var turn: TurnWindow? // only while the phone turns
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        view.send = { [self] in phone?.send($0) }
+        view.send = { [self] in phone?.send(clipboard.outgoing($0)) }
         view.inUseChanged = { [self] in
             phone?.keepAwake($0)
             delayMeter?.active = $0
@@ -61,7 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             SideBar(above: window, edge: .left, icon: FingertipLayer.image(.back, color: "white"), label: "Back") { [self] in
                 [ControlMessage.backOrScreenOn(.down), .backOrScreenOn(.up)].forEach(view.send)
             },
-            SideBar(above: window, edge: .right, icon: FingertipLayer.image(.recents, color: "white"), label: "Recents") { [self] in
+            SideBar(above: window, edge: .right, icon: FingertipLayer.image(.recents, color: "white"), label: "Recent Apps") { [self] in
                 ControlMessage.recents.forEach(view.send)
             },
             SideBar(above: window, edge: .bottom, icon: FingertipLayer.image(.home, color: "white"), label: "Home") { [self] in
@@ -82,6 +84,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func showPhones(_ sender: Any?) {
         home.makeKeyAndOrderFront(nil)
         NSApp.activate()
+    }
+
+    @objc func showHelp(_ sender: Any?) { help.makeKeyAndOrderFront(nil) }
+
+    @MainActor @objc func addPhone(_ sender: Any?) {
+        showPhones(nil)
+        Phones.shared.addPhone()
+    }
+
+    /// The phone in front, or the one chosen in the home
+    @MainActor private var receiver: Device? {
+        window.isKeyWindow ? Phones.shared.online.first { $0.phoneID == Phones.shared.opened } : Phones.shared.current
+    }
+
+    @MainActor @objc func sendFiles(_ sender: Any?) {
+        guard let device = receiver else { return }
+        let panel = NSOpenPanel()
+        panel.message = "Choose what to send to \(device.name)"
+        panel.prompt = "Send"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        if panel.runModal() == .OK { Phones.shared.send(panel.urls, to: device) }
+    }
+
+    @objc func sendShortcut(_ item: NSMenuItem) {
+        if let shortcut = item.representedObject as? Flick.Shortcut { view.trigger(shortcut) }
     }
 
     @objc func closePhoneWindow(_ sender: Any?) { window.close() }
@@ -114,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         session += 1
         phone?.stop()
         phone = nil
+        clipboard.stop()
         (target, lastSerial, delayMeter) = (nil, nil, nil)
         captureAudio()
         Phones.shared.opened = nil
@@ -140,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     phone.keepAwake(view.inUse)
                     window.title = phone.name
                     phone.watchKeyboard()
+                    clipboard.start(phone)
                     titleBar.pinned = false
                     sideBars.forEach { $0.show() }
                     titleBar.displayOff = false // the server turns it on again when it ends
@@ -150,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         if self.phone === phone { self.view.asleep = !awake }
                     }
                     phone.watchConnection()
-                    phone.watchClipboard(self.copied)
+                    phone.watchClipboard { self.clipboard.incoming($0, from: phone) }
                     phone.plugKeyboard()
                     let meter = phone.hasPlayground ? DelayMeter(phone) : nil
                     DispatchQueue.main.async {
@@ -174,14 +204,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func captureAudio() {
         audio?.stop()
         audio = AudioCapture.enabled ? phone.map(AudioCapture.init) : nil
-    }
-
-    private func copied(_ text: String) {
-        let board = NSPasteboard.general
-        // What comes back after a paste from the Mac would lose its styles and pictures
-        guard !text.isEmpty, board.string(forType: .string) != text else { return }
-        board.clearContents()
-        board.setString(text, forType: .string)
     }
 
     private func readVideo(from phone: Phone, _ meter: DelayMeter?) {
@@ -265,10 +287,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if view.landscape || fullScreen { window.toggleFullScreen(sender) }
     }
 
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        if item.action == #selector(toggleKeyShortcuts) { item.state = KeyShortcuts<NSEvent>.enabled ? .on : .off }
-        if item.action == #selector(toggleAudioCapture) { item.state = AudioCapture.enabled ? .on : .off }
-        return item.action != #selector(toggleFullPhone) || view.landscape || fullScreen
+    @MainActor func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggleKeyShortcuts): item.state = KeyShortcuts<NSEvent>.enabled ? .on : .off
+        case #selector(toggleAudioCapture): item.state = AudioCapture.enabled ? .on : .off
+        case #selector(toggleDisplay):
+            item.title = titleBar.displayOff == true ? "Turn On Phone Screen" : "Turn Off Phone Screen"
+            return titleBar.displayOff != nil
+        case #selector(toggleFullPhone):
+            item.title = fullScreen ? "Exit Full Screen" : "Enter Full Screen"
+            return view.landscape || fullScreen
+        case #selector(sendShortcut): return phone != nil
+        case #selector(sendFiles): return receiver != nil
+        default: break
+        }
+        return true
     }
 
     private func leaveFullScreenIfUpright() {
@@ -310,6 +343,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let lost = phone != nil
         phone?.stop()
         phone = nil
+        clipboard.stop()
         captureAudio()
         view.asleep = lastSerial != nil // the mascot waits with the user, over an old picture
         // Android turns off Wireless debugging when it changes network, or restarts
@@ -346,6 +380,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func showSettings(_ sender: Any?) { settings.show(beside: window.isVisible ? window : home) }
+
+    func windowWillMiniaturize(_ notification: Notification) { titleBar.hide() } // from the menu too
 
     func windowWillClose(_ notification: Notification) {
         leavePhone()
@@ -402,27 +438,14 @@ if CommandLine.arguments.contains("--self-test") {
     exit(0)
 }
 
-let menu = NSMenu()
-let appItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
-appItem.submenu = NSMenu()
-appItem.submenu!.addItem(withTitle: "Settings…", action: #selector(AppDelegate.showSettings), keyEquivalent: ",")
-appItem.submenu!.addItem(withTitle: "Your Phones", action: #selector(AppDelegate.showPhones), keyEquivalent: "0")
-let fullItem = appItem.submenu!.addItem(withTitle: "Toggle Full Screen", action: #selector(AppDelegate.toggleFullPhone), keyEquivalent: "f")
-fullItem.keyEquivalentModifierMask = [.command, .control]
-appItem.submenu!.addItem(withTitle: "Keyboard Shortcuts", action: #selector(AppDelegate.toggleKeyShortcuts), keyEquivalent: "k")
-appItem.submenu!.addItem(withTitle: "Capture Audio", action: #selector(AppDelegate.toggleAudioCapture), keyEquivalent: "")
-appItem.submenu!.addItem(.separator())
-appItem.submenu!.addItem(withTitle: "Quit Paranza", action: #selector(NSApplication.terminate), keyEquivalent: "q")
-let editItem = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
-editItem.submenu = NSMenu(title: "Edit")
-editItem.submenu!.addItem(withTitle: "Cut on Phone", action: #selector(PhoneView.cut), keyEquivalent: "x")
-editItem.submenu!.addItem(withTitle: "Copy from Phone", action: #selector(PhoneView.copy(_:)), keyEquivalent: "c")
-editItem.submenu!.addItem(withTitle: "Paste to Phone", action: #selector(PhoneView.paste), keyEquivalent: "v")
 // Holding a letter must repeat it, not open the accents popup
-UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
+// And the View menu has its own Enter Full Screen, for a phone held sideways
+UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false, "NSFullScreenMenuItemEverywhere": false])
+
+NSWindow.allowsAutomaticWindowTabbing = false // or macOS adds the commands of the tabs to the menus
 
 let delegate = AppDelegate()
 NSApplication.shared.delegate = delegate
-NSApp.mainMenu = menu
+NSApp.mainMenu = MainMenu.make()
 NSApp.setActivationPolicy(.regular)
 NSApp.run()

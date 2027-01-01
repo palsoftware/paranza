@@ -6,19 +6,23 @@ cd "$(dirname "$0")"
 root="$PWD"
 cd "$OLDPWD" && out="$(cd "${1:-$root}" && pwd)" # fails here if the folder does not exist
 cd "$root"
+# adb goes inside the app, so whoever uses it has nothing else to install
+adb="${ADB:-$(PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/Library/Android/sdk/platform-tools" command -v adb || true)}"
+if [ -n "$adb" ]; then
+    adb="$(realpath "$adb")"
+    license="$(dirname "$adb")/NOTICE.txt"
+    [ -f "$license" ] || { echo "$license is missing: it must go with adb" >&2; exit 1; } # before touching the app
+fi
 swift build -c release
 app="$out/Paranza.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 rm -f "$app/MacOS/Paranza" # unlink first: overwriting would crash a running instance
 cp .build/release/Paranza "$app/MacOS/"
 cp Resources/* "$app/Resources/"
-# adb goes inside the app, so whoever uses it has nothing else to install
-adb="${ADB:-$(PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/Library/Android/sdk/platform-tools" command -v adb || true)}"
 if [ -n "$adb" ]; then
-    adb="$(realpath "$adb")"
     # Only a new one: its server may be running, and macOS may keep it out of the network once replaced
     cmp -s "$adb" "$app/Resources/adb" || { rm -f "$app/Resources/adb" && cp "$adb" "$app/Resources/adb"; }
-    cp "$(dirname "$adb")/NOTICE.txt" "$app/Resources/LICENSE-adb"
+    cp "$license" "$app/Resources/LICENSE-adb"
 else
     echo "adb not found: the app will need the one of the Mac where it runs" >&2
 fi
@@ -30,6 +34,8 @@ cat > "$app/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Paranza</string>
     <key>CFBundleIdentifier</key><string>local.paranza</string>
     <key>CFBundleExecutable</key><string>Paranza</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>CFBundleIconFile</key><string>Paranza</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>14.4</string>
     <key>NSHighResolutionCapable</key><true/>

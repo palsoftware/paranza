@@ -12,23 +12,25 @@ catch. Here they are your phone and your Mac.
 ## What works
 
 - Your phones, in one window: a phone already paired connects by itself over Wi-Fi and opens. Turn
-  this off there, to choose each time. The house in the bar of the phone, or
+  this off in the settings, to choose each time. The house in the bar of the phone, or
   <kbd>Cmd</kbd>+<kbd>0</kbd>, brings you back to them
-- A new phone is paired by scanning a QR code, or with the 6-digit code of Android, or by address
+- A phone which you disconnect stays there while it is on the Wi-Fi: Connect brings it back
+- The + of that window adds a phone, by scanning a QR code, or with the 6-digit code of Android, or
+  by address
 - Drop files and folders on the phone, or on that window, to send them to `Download/Paranza`; APKs
-  are installed. Nothing on the phone is replaced: a name already there gets a number, and the
+  are installed. Or choose them with Send Files in the File menu. Nothing on the phone is replaced: a name already there gets a number, and the
   characters which Android refuses become a dash. If the connection drops, the file is sent again
 - What arrives is told by a notification on the phone, to open it, share it or find it. Nothing is
   installed for this, and it works without the Mac too
 - Live screen at the frame rate of the phone, up to 120 fps, decoded in hardware by macOS. A
   short buffer keeps the motion even when the Wi-Fi does not. It follows the Wi-Fi by itself, for the
   picture and the sound together, or you can choose how long in the settings
-- Capture Audio: the sound of the phone plays on the Mac, in time with the picture, and not on the
+- The sound of the phone plays on the Mac, in time with the picture, and not on the
   phone. The speaker in the bar turns it off, to leave the sound on the phone. It needs Android 11
 - When the connection drops, Paranza looks for the phone until it is back; the mascot waits with you
 - Click to tap, click and drag to swipe, right-click to go back
 - Fast and long swipes are shortcuts; the others turn pages, scroll lists and drag. Choose how fast
-  and how long in the settings (<kbd>Cmd</kbd>+<kbd>,</kbd>)
+  and how long in the settings
   - Two fingers to a side: back
   - Two fingers up: home
   - Two fingers down: notifications
@@ -39,7 +41,11 @@ catch. Here they are your phone and your Mac.
 - A translucent white circle replaces the cursor over the phone: it follows your fingers, even
   out of the window, gets smaller while it touches, and shows the icon of each shortcut
 - For debugging, an orange ring shows where the phone is really touched: a long swipe lifts and
-  lands again at the edges. Turn it off in the settings
+  lands again at the edges. Turn it off in the Advanced settings
+- The settings (<kbd>Cmd</kbd>+<kbd>,</kbd>) open beside the phone, to try each value while you change it.
+  They have four panes: General, Gestures, Video and Advanced
+- Every command is in the menu bar, and the Phone menu also has the shortcuts of the gestures. Paranza
+  Help, in the Help menu, lists all the gestures and keys
 - No window border: move the pointer to the top of the phone to show the bar which moves,
   minimizes and closes it. The window reopens where you left it
 - Move the pointer to an edge of the phone and a key slides out from behind it: back on the left,
@@ -58,13 +64,24 @@ catch. Here they are your phone and your Mac.
 - While you are not writing on the phone, some keys are shortcuts: <kbd>Space</kbd> home,
   <kbd>Backspace</kbd> back, <kbd>N</kbd> notifications, <kbd>R</kbd> recent apps.
   Turn them on and off with the keyboard in the bar, or with <kbd>Cmd</kbd>+<kbd>K</kbd>
-- Text copied on the phone, in any way, is ready to paste on the Mac. <kbd>Cmd</kbd>+<kbd>C</kbd>
-  and <kbd>Cmd</kbd>+<kbd>X</kbd> copy and cut the text selected on the phone,
-  <kbd>Cmd</kbd>+<kbd>V</kbd> pastes there the text of the Mac
+- One clipboard for the texts: copy on the Mac or on the phone, in any way, and paste on the other,
+  with the finger too. The last copy wins; when the phone connects, it gets the last one of the Mac.
+  Neither is ever emptied. What a password manager marks as secret, files, and texts over 256 KB stay
+  on the Mac. Turn it off in the General settings: then the Mac sends its text only with
+  <kbd>Cmd</kbd>+<kbd>V</kbd>, and the phone still sends its own
+- <kbd>Cmd</kbd>+<kbd>C</kbd> and <kbd>Cmd</kbd>+<kbd>X</kbd> copy and cut the text selected on the
+  phone, <kbd>Cmd</kbd>+<kbd>V</kbd> pastes there the text of the Mac
+- €, ç, emoji and long texts, which the phone cannot type, are pasted: a second later its clipboard has
+  again the text of before
+- Recent versions of macOS may ask before Paranza reads what you copy. To share the clipboard it must
+  always be allowed: choose Allow in System Settings › Privacy & Security › Paste from Other Apps.
+  If not, <kbd>Cmd</kbd>+<kbd>V</kbd> still works
 - The other shortcuts are those of the Mac too: <kbd>Cmd</kbd>+<kbd>A</kbd> selects all,
   <kbd>Cmd</kbd>+<kbd>Z</kbd> undoes, <kbd>Option</kbd> or <kbd>Cmd</kbd> with an arrow or
   <kbd>Backspace</kbd> moves or deletes by word or by line. In general <kbd>Cmd</kbd> is the
-  <kbd>Ctrl</kbd> of Android, except for the shortcuts of Paranza itself
+  <kbd>Ctrl</kbd> of Android, except for the shortcuts of Paranza and of
+  every Mac app: <kbd>Cmd</kbd> with <kbd>W</kbd> closes the window, with <kbd>M</kbd> minimizes it and
+  with <kbd>H</kbd> hides Paranza. For those on the phone use <kbd>Ctrl</kbd>, which always reaches it
 
 Not there yet: pinch to zoom, two phones open at the same time.
 
@@ -126,8 +143,10 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | File | Role |
 |---|---|
 | `HomeView.swift` | The window with the phones |
-| `PairingView.swift` | The window to pair a phone |
-| `HomeStyle.swift` | The colors and the pieces of these two |
+| `PairingView.swift` | The sheet to add a phone |
+| `HomeStyle.swift` | The accent color and the pieces which the windows share |
+| `MainMenu.swift` | The menu bar |
+| `HelpWindow.swift` | The gestures, the keys, and how to prepare a phone |
 | `Files.swift` | Files dropped on a window, and their names on the phone |
 | `Arrival.swift` | The notification on the phone about what has arrived |
 | `Phones.swift` | Which phones there are; pairs them, connects them again, sends them files |
@@ -136,6 +155,7 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `Phone.swift` | adb, server startup, sockets |
 | `Stream.swift` | Video packets |
 | `Control.swift` | Messages sent to the phone |
+| `Clipboard.swift` | What goes from one clipboard to the other, and when |
 | `FullScreenButton.swift` | The icon to fill the screen, when the phone is sideways |
 | `Fingertip.swift` | The circle which replaces the cursor, and the ring for debugging |
 | `Pacer.swift` | When to show each frame, to keep the pace of the phone, and the buffer which follows the Wi-Fi |

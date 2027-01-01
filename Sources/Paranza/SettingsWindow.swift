@@ -1,61 +1,17 @@
-import AppKit
+import SwiftUI
 
 /// Opens beside the phone, to try a value on it while changing it
 final class SettingsWindow: NSPanel {
-    private let debugPointer = NSButton(
-        checkboxWithTitle: "Show where the phone is really touched", target: nil, action: nil)
-    private let automaticBuffer = NSButton(checkboxWithTitle: "Follow the Wi-Fi", target: nil, action: nil)
-    private let buffer = SliderRow(
-        "Video and sound buffer", "Less delay", "Smoother", (Pacer.buffers.lowerBound * 1000)...(Pacer.buffers.upperBound * 1000),
-        step: 10, unit: " ms", value: Pacer.buffer * 1000) { Pacer.buffer = $0 / 1000 }
-    private let lastSwipe = NSTextField(labelWithString: "Swipe on the phone to see your speed.")
+    private let panes = SettingsPanes()
 
     init() {
         super.init(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        title = "Settings"
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         collectionBehavior = .fullScreenAuxiliary // beside the phone in full screen too
-
-        let heading = Self.heading("Fast swipes")
-        let gestures = Self.small(
-            "Two fingers: sideways to go back, up to go home, down for the notifications. (Three fingers up show the recent apps, at any speed.)")
-        gestures.lineBreakMode = .byWordWrapping
-        gestures.maximumNumberOfLines = 0
-        gestures.preferredMaxLayoutWidth = 300
-        let speed = SliderRow(
-            "Speed needed for the fast swipes", "Gentle swipe", "Fast swipe", Flick.shortcutSpeeds,
-            value: Flick.shortcutSpeed) { Flick.shortcutSpeed = $0 }
-        let length = SliderRow(
-            "Length needed for the swipes", "Short swipe", "Long swipe", Flick.shortcutLengths,
-            value: Flick.shortcutLength) { Flick.shortcutLength = $0 }
-        lastSwipe.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        lastSwipe.textColor = .secondaryLabelColor
-
-        let bufferHeading = Self.heading("Hold video and sound, for even motion")
-        automaticBuffer.target = self
-        automaticBuffer.action = #selector(automaticBufferChanged)
-        automaticBuffer.state = Pacer.automatic ? .on : .off
-        buffer.isEnabled = !Pacer.automatic
-
-        let debugHeading = Self.heading("Debug")
-        debugPointer.target = self
-        debugPointer.action = #selector(debugPointerChanged)
-        debugPointer.state = TouchMarkerLayer.enabled ? .on : .off
-
-        let stack = NSStackView(views: [
-            heading, gestures, speed, length, lastSwipe, bufferHeading, automaticBuffer, buffer,
-            debugHeading, debugPointer,
-        ])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        stack.setCustomSpacing(24, after: lastSwipe)
-        stack.setCustomSpacing(24, after: buffer)
-        contentView = stack
-        for view in [speed, length, buffer, lastSwipe] { view.widthAnchor.constraint(equalToConstant: 300).isActive = true }
-        setContentSize(stack.fittingSize)
+        toolbarStyle = .preference
+        contentViewController = panes
+        panes.fitWindow()
     }
 
     func show(beside phone: NSWindow) {
@@ -66,85 +22,193 @@ final class SettingsWindow: NSPanel {
     }
 
     func swipeEnded(speed: Double, length: Double, shortcut: Flick.Shortcut?) {
-        let result = switch shortcut {
-        case .back: "back"
-        case .home: "home"
-        case .notifications: "notifications"
-        case .recents: "recent apps"
-        case nil: "normal"
-        }
-        lastSwipe.stringValue = "Last: speed \(Int(speed)), length \(Int(length)), \(result)"
-        lastSwipe.textColor = shortcut != nil ? .controlAccentColor : .secondaryLabelColor
-    }
-
-    @objc private func automaticBufferChanged() {
-        Pacer.automatic = automaticBuffer.state == .on
-        buffer.isEnabled = !Pacer.automatic
-    }
-
-    @objc private func debugPointerChanged() { TouchMarkerLayer.enabled = debugPointer.state == .on }
-
-    private static func heading(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-        return label
-    }
-
-    fileprivate static func small(_ text: String) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        label.textColor = .secondaryLabelColor
-        return label
+        LastSwipe.shared.swipe = (speed, length, shortcut)
     }
 }
 
-/// A slider, and under it what its two ends mean, with its value in the middle
-private final class SliderRow: NSStackView {
-    private let slider: NSSlider
-    private let label = NSTextField(labelWithString: "")
-    private let step: Double
-    private let unit: String
-    private let changed: (Double) -> Void
+/// The panes, chosen in the toolbar. The window opens on the last one.
+private final class SettingsPanes: NSTabViewController {
+    private static let lastKey = "settingsPane"
 
-    init(
-        _ name: String, _ low: String, _ high: String, _ range: ClosedRange<Double>, step: Double = 1, unit: String = "",
-        value: Double, changed: @escaping (Double) -> Void
-    ) {
-        slider = NSSlider(value: value, minValue: range.lowerBound, maxValue: range.upperBound, target: nil, action: nil)
-        (self.step, self.unit, self.changed) = (step, unit, changed)
-        super.init(frame: .zero)
-        slider.target = self
-        slider.action = #selector(moved)
-        slider.setAccessibilityLabel(name)
-        label.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        let ends = NSStackView()
-        ends.setViews([SettingsWindow.small(low)], in: .leading)
-        ends.setViews([label], in: .center)
-        ends.setViews([SettingsWindow.small(high)], in: .trailing)
-        orientation = .vertical
-        spacing = 4
-        for view in [slider, ends] {
-            addArrangedSubview(view)
-            view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
-        }
-        showValue()
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        tabStyle = .toolbar
+        transitionOptions = [] // the window changes height, its content must not fade meanwhile
+        add("General", "gearshape", GeneralPane())
+        add("Gestures", "hand.draw", GesturesPane())
+        add("Video", "play.rectangle", VideoPane())
+        add("Advanced", "gearshape.2", AdvancedPane())
+        let last = UserDefaults.standard.integer(forKey: Self.lastKey)
+        if tabViewItems.indices.contains(last) { selectedTabViewItemIndex = last }
     }
 
-    required init?(coder: NSCoder) { fatalError("not used") }
+    private func add(_ title: String, _ icon: String, _ pane: some View) {
+        let content = NSHostingController(rootView: pane
+            .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
+            .frame(width: 440).tint(Theme.accent))
+        content.title = title
+        let item = NSTabViewItem(viewController: content)
+        item.label = title
+        item.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+        addTabViewItem(item)
+    }
 
-    var isEnabled: Bool {
-        get { slider.isEnabled }
-        set {
-            slider.isEnabled = newValue
-            label.textColor = newValue ? .labelColor : .disabledControlTextColor
+    override func tabView(_ tabView: NSTabView, didSelect item: NSTabViewItem?) {
+        super.tabView(tabView, didSelect: item)
+        guard view.window != nil else { return } // still adding the panes
+        UserDefaults.standard.set(selectedTabViewItemIndex, forKey: Self.lastKey)
+        fitWindow()
+    }
+
+    /// The height of the pane. The toolbar stays where it is.
+    func fitWindow() {
+        guard let window = view.window, let pane = tabViewItems[selectedTabViewItemIndex].viewController?.view else { return }
+        window.title = tabViewItems[selectedTabViewItemIndex].label
+        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: pane.fittingSize))
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        window.setFrame(frame, display: true, animate: window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+}
+
+/// A switch whose change is made by the app delegate, which has more to do than saving it
+private func toggle(_ value: Bool, _ action: Selector) -> Binding<Bool> {
+    Binding(get: { value }, set: { _ in NSApp.sendAction(action, to: nil, from: nil) })
+}
+
+private struct GeneralPane: View {
+    @AppStorage(Phones.opensAloneKey) private var opensAlone = true
+    @AppStorage(Phones.reconnectsKey) private var reconnects = true
+    @AppStorage("captureAudio") private var audio = AudioCapture.enabled
+    @AppStorage("keyShortcuts") private var keys = KeyShortcuts<NSEvent>.enabled
+    @AppStorage(ClipboardSync.enabledKey) private var clipboard = true
+    @State private var clipboardBlocked = ClipboardSync.blocked
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Open the phone as soon as it is found", isOn: $opensAlone)
+                Toggle("Connect again to the phones already paired", isOn: $reconnects)
+                    .onChange(of: reconnects) { Phones.shared.schedule() }
+            }
+            Section {
+                Toggle(isOn: toggle(audio, #selector(AppDelegate.toggleAudioCapture))) {
+                    Text("Play the sound of the phone on this Mac")
+                    Text("When this is off, the sound stays on the phone.")
+                }
+                Toggle(isOn: $clipboard) {
+                    Text("Share the clipboard with the phone")
+                    // Both take two lines: the window does not change height by itself
+                    if clipboardBlocked {
+                        Text("macOS does not let Paranza read what you copy on the Mac. Choose Allow in [Paste from Other Apps](\(ClipboardSync.privacySettings)).")
+                    } else {
+                        Text("Copy a text on one and paste it on the other. When this is off, the Mac sends its own only with Cmd+V.")
+                    }
+                }
+                Toggle(isOn: toggle(keys, #selector(AppDelegate.toggleKeyShortcuts))) {
+                    Text("Keyboard shortcuts")
+                    Text("Space for home, Backspace for back, N for the notifications and R for the recent apps, while you are not writing on the phone.")
+                }
+            }
+        }
+        // Back from System Settings
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            clipboardBlocked = ClipboardSync.blocked
+        }
+    }
+}
+
+private final class LastSwipe: ObservableObject {
+    static let shared = LastSwipe()
+    @Published var swipe: (speed: Double, length: Double, shortcut: Flick.Shortcut?)?
+}
+
+private struct GesturesPane: View {
+    @ObservedObject private var last = LastSwipe.shared
+    @AppStorage("backSwipeSpeed") private var speed = Flick.shortcutSpeed
+    @AppStorage("swipeLength") private var length = Flick.shortcutLength
+
+    var body: some View {
+        Form {
+            Section {
+                ValueSlider(title: "Speed", low: "Gentle", high: "Fast", range: Flick.shortcutSpeeds, value: $speed)
+                ValueSlider(title: "Length", low: "Short", high: "Long", range: Flick.shortcutLengths, value: $length)
+                LabeledContent("Your last swipe") { Text(description).monospacedDigit() }
+            } header: {
+                Text("Swipes that count as shortcuts")
+            } footer: {
+                Text("Two fingers: sideways to go back, up to go home, down for the notifications. Three fingers up show the recent apps, at any speed.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
-    private var value: Double { (slider.doubleValue / step).rounded() * step }
-    private func showValue() { label.stringValue = "\(Int(value))\(unit)" }
+    private var description: String {
+        guard let swipe = last.swipe else { return "Try one on the phone" }
+        let result = switch swipe.shortcut {
+        case .back: "Back"
+        case .home: "Home"
+        case .notifications: "Notifications"
+        case .recents: "Recent apps"
+        case nil: "Not a shortcut"
+        }
+        return "\(result) · speed \(Int(swipe.speed)), length \(Int(swipe.length))"
+    }
+}
 
-    @objc private func moved() {
-        changed(value)
-        showValue()
+private struct VideoPane: View {
+    @AppStorage("automaticBuffer") private var automatic = Pacer.automatic
+    @AppStorage("videoBuffer") private var buffer = Pacer.buffer
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Follow the Wi-Fi", isOn: $automatic)
+                ValueSlider(
+                    title: "Buffer", low: "Less delay", high: "Smoother",
+                    range: (Pacer.buffers.lowerBound * 1000)...(Pacer.buffers.upperBound * 1000), step: 10, unit: " ms",
+                    value: Binding(get: { buffer * 1000 }, set: { buffer = $0 / 1000 }))
+                    .disabled(automatic)
+            } footer: {
+                Text("Video and sound wait a little before they play, to keep the motion even when the Wi-Fi is not.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+private struct AdvancedPane: View {
+    @AppStorage("debugPointer") private var pointer = TouchMarkerLayer.enabled
+
+    var body: some View {
+        Form {
+            Toggle(isOn: $pointer) {
+                Text("Show where the phone is really touched")
+                Text("An orange ring, for debugging. A long swipe lifts and lands again at the edges.")
+            }
+        }
+    }
+}
+
+/// A slider with its value, and what its two ends mean
+private struct ValueSlider: View {
+    let title: String, low: String, high: String
+    let range: ClosedRange<Double>
+    var step = 1.0
+    var unit = ""
+    @Binding var value: Double
+
+    var body: some View {
+        VStack(spacing: 4) {
+            LabeledContent(title) { Text("\(Int(value.rounded()))\(unit)").monospacedDigit() }.accessibilityHidden(true)
+            HStack {
+                // Not the labels of the slider: in a form those become buttons, with a pale tint
+                Text(low).font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
+                // Rounded here: with its own step, the slider would draw a mark for each value
+                Slider(value: Binding(get: { value }, set: { value = ($0 / step).rounded() * step }), in: range) { Text(title) }
+                    .labelsHidden()
+                    .accessibilityValue("\(Int(value.rounded()))\(unit)")
+                Text(high).font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
+            }
+        }
     }
 }

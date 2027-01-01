@@ -4,14 +4,12 @@ import Foundation
 struct Flick {
     /// Points per second needed for the shortcuts, chosen in the settings
     static var shortcutSpeed: Double {
-        get { UserDefaults.standard.object(forKey: "backSwipeSpeed") as? Double ?? 3000 }
-        set { UserDefaults.standard.set(newValue, forKey: "backSwipeSpeed") }
+        UserDefaults.standard.object(forKey: "backSwipeSpeed") as? Double ?? 3000
     }
     static let shortcutSpeeds = 0.0...20000.0
     /// Points needed for all the shortcuts, chosen in the settings: a short flick only scrolls
     static var shortcutLength: Double {
-        get { UserDefaults.standard.object(forKey: "swipeLength") as? Double ?? 150 }
-        set { UserDefaults.standard.set(newValue, forKey: "swipeLength") }
+        UserDefaults.standard.object(forKey: "swipeLength") as? Double ?? 150
     }
     static let shortcutLengths = 10.0...1000.0
     private static let window = 0.08 // seconds before the end which matter

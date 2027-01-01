@@ -110,13 +110,16 @@ func selfTest() {
         defer { incoming.removeFirst(count) }
         return Array(incoming.prefix(count))
     }
-    precondition(nextCopiedText(receive) == "aè", "after a paste and the lights of the keyboard")
-    precondition(nextCopiedText(receive) == nil, "disconnected in the middle")
+    precondition(nextClipboardNews(receive) == .received(9))
+    precondition(nextClipboardNews(receive) == .copied("aè"), "after the lights of the keyboard")
+    precondition(nextClipboardNews(receive) == nil, "disconnected in the middle")
+    testClipboard()
 
     let devices = "List of devices attached\na\toffline\nb\tdevice\nc\tdevice"
     precondition(Adb.choose(from: devices, last: "c") { _ in true } == "c")
     precondition(Adb.choose(from: devices, last: "a") { $0 == "c" } == "c", "the same phone, reached in another way")
     precondition(Adb.choose(from: devices, last: "a") { _ in false } == nil, "never another phone")
+    testReconnection()
 
     let list = "a1\tunauthorized usb:1 transport_id:1\nadb-x-y._adb-tls-connect._tcp device model:Some_Phone transport_id:3\n"
     var phones = Device.parse(list)
@@ -172,10 +175,11 @@ func selfTest() {
     precondition(Phone.isAwake(log: "--------- beginning of events\n") == nil)
     precondition(Phone.isAwake(log: "false\n") == false && Phone.isAwake(log: "false\n0\n1\n") == true)
     precondition(MascotLayer.frames.count == 20)
-    check(.paste("ab"), [9, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0x61, 0x62])
+    check(.clipboard("ab", .pasted), [9, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0x61, 0x62])
+    check(.clipboard("a", .copied, number: 3), [9, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1, 0x61])
 
     func isPasted(_ text: String) -> Bool {
-        if case .paste = ControlMessage.typing(text).first { return true }
+        if case .clipboard(_, .typed, _) = ControlMessage.typing(text).first { return true }
         return false
     }
     precondition(!isPasted("Café, naïve, señor!") && !isPasted("e\u{300}"))
@@ -385,8 +389,78 @@ private func testKeys() {
     precondition(meta("", 123, [.option, .shift])! == (21, 0x3041), "select a word")
 }
 
+/// What goes from one clipboard to the other, and what does not
+private func testClipboard() {
+    func type(_ name: String) -> NSPasteboard.PasteboardType { .init("org.nspasteboard." + name) }
+    precondition(SharedClipboard.maySend([.string, .html]) && !SharedClipboard.maySend([.png]))
+    precondition(!SharedClipboard.maySend([.string, type("ConcealedType")]) && !SharedClipboard.maySend([.string, type("TransientType")]))
+    precondition(!SharedClipboard.maySend([.fileURL, .string]), "a file is not its name")
+    precondition(SharedClipboard.maySend("a") && !SharedClipboard.maySend(""), "never empty the phone")
+    precondition(!SharedClipboard.maySend(String(repeating: "a", count: ControlMessage.maxPasteLength + 1)))
+
+    var clipboard = SharedClipboard()
+    let mac = clipboard.send("mac", .copied)
+    precondition(!clipboard.arrived("mac", at: 0), "it comes back before the phone has confirmed it")
+    clipboard.received(mac, at: 0)
+    precondition(!clipboard.arrived("mac", at: 0.5), "or after")
+    precondition(clipboard.arrived("phone", at: 0.6) && clipboard.phoneText == "phone")
+    precondition(clipboard.arrived("mac", at: 5), "the same text again, but copied by the user")
+    precondition(!clipboard.arrived("", at: 5) && clipboard.phoneText == "mac")
+
+    let (one, two) = (clipboard.send("one", .copied), clipboard.send("two", .copied))
+    clipboard.received(two, at: 10) // the first answer was lost
+    precondition(one < two && !clipboard.arrived("two", at: 10) && !clipboard.arrived("one", at: 10) && clipboard.phoneText == "two")
+
+    _ = clipboard.send("newer", .copied)
+    precondition(!clipboard.arrived("older", at: 20) && clipboard.phoneText == "newer", "they cross: the same one wins on both")
+    clipboard.received(3, at: 20)
+    clipboard.received(4, at: 20)
+
+    let euro = clipboard.send("€", .typed)
+    precondition(!clipboard.arrived("€", at: 30) && clipboard.phoneText == "newer", "a typed character is not a copy")
+    precondition(clipboard.arrived("copied meanwhile", at: 30) && clipboard.phoneText == "copied meanwhile")
+    clipboard.received(euro, at: 30)
+    precondition(!clipboard.crossed)
+    let back = clipboard.send(clipboard.phoneText!, .putBack)
+    precondition(clipboard.arrived("crossed", at: 31) && clipboard.crossed && clipboard.phoneText == "crossed")
+    clipboard.received(back, at: 31)
+    precondition(!clipboard.crossed && !clipboard.arrived("copied meanwhile", at: 31))
+    _ = clipboard.send("pasted", .pasted)
+    precondition(clipboard.arrived("cut just before", at: 40) && clipboard.phoneText == "pasted", "Cmd+C and Cmd+V, very fast")
+
+    var new = SharedClipboard()
+    new.found("already there")
+    precondition(new.phoneText == "already there")
+    new = SharedClipboard()
+    _ = new.send("€", .typed)
+    new.found("€")
+    precondition(new.phoneText == nil, "too late to know what was there")
+}
+
+/// Which phone Paranza connects again by itself
+private func testReconnection() {
+    let a = WirelessEndpoint(kind: .connect, service: "a", host: "192.168.1.2", port: 1)
+    let b = WirelessEndpoint(kind: .connect, service: "b", host: "192.168.1.3", port: 2)
+    func next(
+        sheet: Bool = false, known: Set<String> = [a.id, b.id], suspended: Set<String> = [], devices: [Device] = [],
+        attempts: [String: Int] = [:]
+    ) -> WirelessEndpoint? {
+        Phones.next(of: [a, b], sheet: sheet, known: known, suspended: suspended, devices: devices, attempts: attempts)
+    }
+    precondition(next() == a)
+    precondition(next(attempts: [a.address: 1]) == b, "in turn, or a dead one would keep the others out")
+    precondition(next(known: [b.id]) == b, "only the paired ones")
+    precondition(next(known: []) == nil)
+    precondition(next(sheet: true) == nil, "not while the user is adding a phone")
+    precondition(next(suspended: [a.id]) == b, "not one disconnected by the user")
+    precondition(next(devices: [Device(id: a.address, state: .unauthorized)]) == b, "not one which refuses this Mac")
+    precondition(next(devices: [Device(id: "usb", state: .online)]) == nil, "one phone is enough")
+}
+
 /// The buffer follows the Wi-Fi: 60 frames per second, which arrive in groups
 private func testBuffer() {
+    // Not from the one chosen in the settings of this Mac
+    UserDefaults.standard.setVolatileDomain(["videoBuffer": 0.12], forName: UserDefaults.argumentDomain)
     let pacer = Pacer()
     var frame = 0
     func play(seconds: Int, group: Int) {

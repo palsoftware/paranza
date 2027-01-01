@@ -61,7 +61,7 @@ final class PhoneView: NSView, NSTextInputClient {
     override init(frame: NSRect) {
         super.init(frame: frame)
         keys.type = { [unowned self] in type($0) }
-        keys.trigger = { [unowned self] in replaceTouch(with: $0) }
+        keys.trigger = { [unowned self] in trigger($0) }
         layer = videoLayer // set before wantsLayer: the view hosts this layer
         wantsLayer = true
         videoLayer.backgroundColor = .black
@@ -264,7 +264,7 @@ final class PhoneView: NSView, NSTextInputClient {
             let shortcut = flick.shortcut(at: event.timestamp)
             let velocity = flick.velocity(at: event.timestamp)
             swipeEnded(hypot(velocity.dx, velocity.dy), flick.length, shortcut)
-            if let shortcut { replaceTouch(with: shortcut) }
+            if let shortcut { trigger(shortcut) }
         }
         if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
             if flick.onlyRested(until: event.timestamp) { cancelSwipe() } else { liftSwipe() }
@@ -321,7 +321,7 @@ final class PhoneView: NSView, NSTextInputClient {
             if up, !asleep {
                 swipedUp = true
                 holdPointer()
-                replaceTouch(with: .recents)
+                trigger(.recents)
             }
         }
         if swipedUp { ignoreUntil = time + 0.4 } // the same fingers must not touch the phone again
@@ -346,7 +346,7 @@ final class PhoneView: NSView, NSTextInputClient {
         moveFingertip()
     }
 
-    private func replaceTouch(with shortcut: Flick.Shortcut) {
+    func trigger(_ shortcut: Flick.Shortcut) {
         keys.touched()
         fingertip.flash(shortcut)
         switch shortcut {
@@ -452,11 +452,24 @@ final class PhoneView: NSView, NSTextInputClient {
     @objc func copy(_ sender: Any?) { asleep ? wakeUp() : send(.copy(cut: false)) }
     @objc func cut(_ sender: Any?) { asleep ? wakeUp() : send(.copy(cut: true)) }
 
+    // Cmd+Z, Cmd+Shift+Z and Cmd+A are in the menu for the text fields of the Mac: here they are still those of the phone
+    @objc func undo(_ sender: Any?) { type(ctrl: "z") }
+    @objc func redo(_ sender: Any?) { type(ctrl: "z", shift: true) }
+    override func selectAll(_ sender: Any?) { type(ctrl: "a") }
+
+    private func type(ctrl letter: Character, shift: Bool = false) {
+        if asleep { return wakeUp() }
+        keys.touched() // as after any key which does not write
+        let (code, meta): (UInt32, UInt32) = (29 + UInt32(letter.asciiValue! - UInt8(ascii: "a")), 0x3000 | (shift ? 0x41 : 0))
+        send(.key(.down, code: code, meta: meta))
+        send(.key(.up, code: code, meta: meta))
+    }
+
     @objc func paste(_ sender: Any?) {
         if asleep { return wakeUp() }
         guard let text = NSPasteboard.general.string(forType: .string), !text.isEmpty else { return }
         guard text.utf8.count <= ControlMessage.maxPasteLength else { return NSSound.beep() }
-        send(.paste(text))
+        send(.clipboard(text, .pasted))
     }
 
     // MARK: NSTextInputClient

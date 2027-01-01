@@ -1,5 +1,20 @@
 # To do
 
+## One clipboard for the Mac and the phone
+
+As between an iPhone and a Mac: copy on one, paste on the other, with nothing to press in between.
+The texts work. The server only knows text, so the pictures need our own helper on the phone, as
+`Notify.java`. Tried on the Redmi with a test app: both ways work.
+
+Pictures
+- [ ] A picture or a screenshot copied on the Mac, pasted in an app of the phone: send the file, find its
+  link in the gallery of Android, and put the link in the clipboard
+- [ ] A picture copied on the phone, pasted on the Mac: the helper must stay there to notice it, because
+  the server says nothing, then `content read` gives the file
+- [ ] Which apps accept it: WhatsApp, Telegram, Gmail, Chrome, the notes
+
+To decide later: files, and text with its style.
+
 ## To test by hand
 
 What the self-test and the simulated checks cannot tell.
@@ -23,8 +38,18 @@ Files
 - [ ] The buttons of the notification with the Mac disconnected
 - [ ] The notification on a phone which is not a Xiaomi, and on an older Android
 
+Clipboard
+- [ ] On a macOS which asks before an app reads the clipboard: the question, the alert after it, the text in
+  the General settings, and Cmd+V after a no
+- [ ] A copy from a real password manager
+- [ ] A text over 300 characters from the dictation of the Mac: it is pasted, then the clipboard is put back
+
 Phones
 - [ ] Two phones connected at the same time: choose one in the home, then the other
 - [ ] A phone with the cable, and the same phone with the cable and over Wi-Fi
 - [ ] Turn Wireless debugging off and on, which changes the port: it connects again by itself
-- [ ] The home and the pairing in light mode
+
+Interface
+- [ ] Move through the home, the pairing and the settings with Tab, after turning on Keyboard navigation
+  in System Settings › Keyboard
+- [ ] Listen to the windows with VoiceOver

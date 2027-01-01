@@ -115,14 +115,16 @@ final class Phone {
 
     /// Blocking. The sound has a server of its own, to start and stop it without touching the picture.
     /// The phone plays its sound again as soon as the socket is closed.
-    func openSound() -> Int32? {
+    func openSound() -> Int32? { openServer("video=false", "control=false", "audio_codec=opus") }
+
+    /// Blocking. It ends as soon as its socket is closed
+    private func openServer(_ options: String...) -> Int32? {
         let id = String(format: "%08x", UInt32.random(in: 0...0x7fff_ffff))
-        let path = "/data/local/tmp/paranza-sound-\(id).jar" // each server deletes its file
+        let path = "/data/local/tmp/paranza-\(id).jar" // each server deletes its file
         guard (try? Adb.run("-s", serial, "push", serverFile.path, path)) != nil,
             let server = try? Adb.launch(
-                "-s", serial, "shell", "CLASSPATH=\(path)", "app_process", "/",
-                "com.genymobile.scrcpy.Server", Self.serverVersion, "scid=\(id)", "log_level=info",
-                "tunnel_forward=true", "video=false", "control=false", "audio_codec=opus",
+                "-s", serial, "shell", "CLASSPATH=\(path) app_process / com.genymobile.scrcpy.Server \(Self.serverVersion)",
+                "scid=\(id)", "log_level=info", "tunnel_forward=true", options.joined(separator: " "),
                 "power_on=false", "send_dummy_byte=false", "send_device_meta=false")
         else { return nil }
         let end = Date() + 10
@@ -152,13 +154,26 @@ final class Phone {
         Darwin.close(controlSocket)
     }
 
-    /// Every text copied on the phone, as soon as it is
-    func watchClipboard(_ onCopy: @escaping (String) -> Void) {
+    /// Every text copied on the phone, as soon as it is, and which of ours it has received
+    func watchClipboard(_ onNews: @escaping (ClipboardNews) -> Void) {
         Thread.detachNewThread { [self] in
-            while let text = nextCopiedText({ Self.read(controlSocket, $0) }) {
-                DispatchQueue.main.async { onCopy(text) }
+            while let news = nextClipboardNews({ Self.read(controlSocket, $0) }) {
+                DispatchQueue.main.async { onNews(news) }
             }
         }
+    }
+
+    /// Blocking. What is in the clipboard now, if it is a text and the phone is unlocked: the main
+    /// server only tells the changes, so ask another one
+    func clipboard() -> String? {
+        guard let fd = openServer("video=false", "audio=false", "clipboard_autosync=false") else { return nil }
+        defer { Darwin.close(fd) }
+        Self.setTimeout(fd, seconds: 3)
+        let question = ControlMessage.readClipboard.bytes
+        guard Darwin.send(fd, question, question.count, 0) == question.count,
+            case let .copied(text) = nextClipboardNews({ Self.read(fd, $0) })
+        else { return nil }
+        return text
     }
 
     /// When the phone leaves the Wi-Fi, nobody tells: the picture just stays still. So ask a shell to

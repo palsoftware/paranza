@@ -104,7 +104,8 @@ final class KeyView: NSVisualEffectView {
         state = .active
         appearance = NSAppearance(named: .darkAqua) // the icon is white
         wantsLayer = true
-        layer?.cornerRadius = 8
+        layer?.cornerRadius = 10 // as the title bar
+        layer?.cornerCurve = .continuous
 
         icon?.size = NSSize(width: 22, height: 22)
         disc.bounds = CGRect(x: 0, y: 0, width: 34, height: 34)

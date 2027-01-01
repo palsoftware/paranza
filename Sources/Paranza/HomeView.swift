@@ -2,22 +2,23 @@
 // Copyright 2026 matyle and macDros contributors. Licensed under the Apache License, Version 2.0.
 
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// The window with the phones. Each phone opens in the other one.
 final class HomeWindow: DropWindow {
     init() {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 880, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        title = "Paranza"
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
+            contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false)
+        title = "Phones"
+        toolbarStyle = .unified
         isReleasedWhenClosed = false
-        contentViewController = NSHostingController(rootView: HomeView())
-        setContentSize(NSSize(width: 880, height: 560))
+        isExcludedFromWindowsMenu = true // its item is always there, also when it is closed
+        let content = NSHostingController(rootView: HomeView())
+        content.sceneBridgingOptions = .toolbars // the button of the SwiftUI view goes in the bar of this window
+        contentViewController = content
+        setContentSize(NSSize(width: 560, height: 520))
         center()
-        setFrameAutosaveName("Home")
+        setFrameAutosaveName("Phones")
         receiver = { Phones.shared.current }
         acceptFiles()
     }
@@ -31,96 +32,69 @@ final class HomeWindow: DropWindow {
 
 struct HomeView: View {
     @ObservedObject private var phones = Phones.shared
-    @AppStorage(Phones.opensAloneKey) private var opensAlone = true
-    @AppStorage("captureAudio") private var audio = true
-    @AppStorage("keyShortcuts") private var keys = true
-
-    private var device: Device? { phones.current }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                header.padding(.bottom, 4)
-                if let device {
-                    HStack(alignment: .top, spacing: 12) {
-                        phone(device)
-                        settings
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                    files(device)
-                    if phones.online.count > 1 { others(device) }
-                } else {
-                    HStack(alignment: .top, spacing: 12) {
-                        waiting
-                        guide
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
-                if let notice = phones.notice { Tile(padding: 14) { NoticeRow(notice: notice) } }
+        Form {
+            if let device = phones.current {
+                phone(device)
+                notice
+                if phones.online.count > 1 || !phones.available.isEmpty { others(device) }
+                files
+            } else if !phones.available.isEmpty, phones.problem == nil, !asks {
+                available
+                notice
+            } else {
+                waiting
+                notice
+                SetupGuide()
             }
-            .padding(EdgeInsets(top: 40, leading: 26, bottom: 26, trailing: 26))
-            .frame(maxWidth: 920)
-            .frame(maxWidth: .infinity)
         }
-        .background(Theme.canvas)
-        .frame(minWidth: 760, minHeight: 480)
-        .ignoresSafeArea()
+        .formStyle(.grouped)
+        .frame(minWidth: 460, minHeight: 360)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { phones.addPhone() } label: { Label("Add Phone", systemImage: "plus") }.help("Add a phone over Wi-Fi")
+            }
+        }
         .sheet(item: $phones.pairing) { PairingView(mode: $0) }
+        .tint(Theme.accent)
     }
 
-    private var header: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 4) {
-                SmallLabel(device.map { "Paranza · \($0.link) ready" } ?? "Paranza")
-                Text("Your phones").font(.system(size: 26, weight: .heavy)).foregroundStyle(Theme.ink)
-            }
-            Spacer()
-            Button { NSApp.sendAction(#selector(AppDelegate.showSettings), to: nil, from: nil) } label: {
-                Label("Settings", systemImage: "gearshape")
-            }
-            .buttonStyle(PillStyle())
-            Button { phones.pairing = phones.online.isEmpty && phones.connections.isEmpty ? .qr : .nearby } label: {
-                Label("Wireless Phones", systemImage: "wifi")
-            }
-            .buttonStyle(PillStyle())
-        }
+    @ViewBuilder private var notice: some View {
+        if let notice = phones.notice { Section { NoticeRow(notice: notice) } }
     }
 
     // MARK: With a phone
 
     private func phone(_ device: Device) -> some View {
         let open = phones.opened == device.phoneID
-        return Tile {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        SmallLabel("\(device.link) connected")
-                        Text(device.name).font(.system(size: 24, weight: .heavy)).foregroundStyle(Theme.ink).lineLimit(2)
-                        Text(open ? "Open in its window" : "Ready to open").font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.ink2)
-                    }
-                    Spacer(minLength: 8)
-                    if !device.version.isEmpty {
-                        VStack(alignment: .trailing, spacing: 0) {
-                            Text(device.version).font(.system(size: 48, weight: .heavy).width(.compressed)).foregroundStyle(Theme.ink)
-                            SmallLabel("Android")
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 8) {
-                    Button { phones.open(device) } label: {
-                        Label(open ? "Show Phone" : "Open Phone", systemImage: open ? "macwindow" : "play.fill")
-                    }
-                    .buttonStyle(PillStyle(main: true, height: 38))
-                    .keyboardShortcut(.defaultAction)
-                    if device.wireless {
-                        Button("Disconnect") { disconnect(device) }.buttonStyle(PillStyle(height: 38))
-                    }
-                }
+        return Section {
+            row(device.name, Self.detail(device), Theme.accent) {
+                if device.wireless { Button("Disconnect") { disconnect(device) } }
+                Button(open ? "Show" : "Open") { phones.open(device) }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .accessibilityLabel(open ? "Show \(device.name)" : "Open \(device.name)")
             }
-            .frame(minHeight: 150, maxHeight: .infinity)
         }
+    }
+
+    private func row(_ name: String, _ detail: String, _ color: Color, @ViewBuilder buttons: () -> some View) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: "smartphone").font(.largeTitle).imageScale(.large).foregroundStyle(color)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).font(.title2.bold()).lineLimit(2)
+                Text(detail).foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            HStack(content: buttons).controlSize(.large).fixedSize()
+        }
+        .padding(.vertical, 8)
+    }
+
+    private static func detail(_ device: Device) -> String {
+        (device.wireless ? "Connected over Wi-Fi" : "Connected with the cable") + (device.version.isEmpty ? "" : " · Android \(device.version)")
     }
 
     private func disconnect(_ device: Device) {
@@ -129,70 +103,66 @@ struct HomeView: View {
         phones.disconnect(device)
     }
 
-    private var settings: some View {
-        Tile {
-            VStack(alignment: .leading, spacing: 14) {
-                SmallLabel("On this Mac")
-                Spacer(minLength: 0)
-                SwitchRow(title: "Open the phone as soon as it is found", on: opensAlone) { opensAlone.toggle() }
-                SwitchRow(title: "Play the sound of the phone here", on: audio) {
-                    NSApp.sendAction(#selector(AppDelegate.toggleAudioCapture), to: nil, from: nil)
+    private func others(_ device: Device) -> some View {
+        Section("Other phones") {
+            ForEach(phones.online.filter { $0.id != device.id }) { other in
+                HStack {
+                    IconRow(icon: "smartphone", title: other.name, detail: Self.detail(other), color: .secondary)
+                    Spacer()
+                    Button("Select") { phones.chosen = other.id }.accessibilityLabel("Select \(other.name)")
                 }
-                SwitchRow(title: "Keyboard shortcuts", on: keys) {
-                    NSApp.sendAction(#selector(AppDelegate.toggleKeyShortcuts), to: nil, from: nil)
-                }
-                Spacer(minLength: 0)
             }
-            .frame(minHeight: 150, maxHeight: .infinity)
+            ForEach(phones.available) { endpoint in
+                HStack {
+                    IconRow(icon: "smartphone", title: phones.name(endpoint), detail: Self.ready, color: .secondary)
+                    Spacer()
+                    connect(endpoint)
+                }
+            }
         }
     }
 
-    private func files(_ device: Device) -> some View {
-        Tile(dashed: true) {
-            HStack(spacing: 14) {
+    private var files: some View {
+        Section("Send to the phone") {
+            VStack(spacing: 6) {
                 if let transfer = phones.transfer {
                     NoticeRow(notice: transfer)
                 } else {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Drop files or apps here").font(.system(size: 17, weight: .heavy)).foregroundStyle(Theme.ink)
-                        Text("Files go to Download › Paranza on the phone, and APKs are installed.")
-                            .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink2)
-                    }
+                    Image(systemName: "square.and.arrow.down").font(.title).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text("Drop files or apps here").font(.headline)
+                    Text("Files go to Download › Paranza, and APKs are installed.").font(.callout).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Button("Choose Files…") {
-                    let panel = NSOpenPanel()
-                    panel.allowsMultipleSelection = true
-                    if panel.runModal() == .OK { phones.send(panel.urls, to: device) }
-                }
-                .buttonStyle(PillStyle())
+                Button("Choose Files…") { NSApp.sendAction(#selector(AppDelegate.sendFiles), to: nil, from: nil) }.padding(.top, 4)
             }
-            .frame(minHeight: 60)
-        }
-        .overlay {
-            if phones.dropping is HomeWindow { RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.accent, lineWidth: 2) }
-        }
-    }
-
-    private func others(_ device: Device) -> some View {
-        Tile(padding: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                SmallLabel("Also connected")
-                ForEach(phones.online.filter { $0.id != device.id }) { other in
-                    HStack {
-                        Text("\(other.name) · \(other.link)").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.ink)
-                        Spacer()
-                        Button("Choose") { phones.chosen = other.id }.buttonStyle(PillStyle(height: 28))
-                    }
-                }
-            }
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, minHeight: 116)
+            .padding(.vertical, 8)
+            .listRowBackground(phones.dropping is HomeWindow ? Theme.accent.opacity(0.2) : nil)
         }
     }
 
     // MARK: Without a phone
 
+    private static let ready = "Available over Wi-Fi"
+    private var asks: Bool { phones.devices.contains { $0.state == .unauthorized } }
+
+    private var available: some View {
+        Section {
+            ForEach(phones.available) { endpoint in
+                row(phones.name(endpoint), Self.ready, .secondary) {
+                    connect(endpoint).buttonStyle(.borderedProminent)
+                        .keyboardShortcut(endpoint == phones.available.first ? .defaultAction : nil)
+                }
+            }
+        }
+    }
+
+    private func connect(_ endpoint: WirelessEndpoint) -> some View {
+        Button("Connect") { phones.connect(endpoint) }
+            .disabled(phones.busy).accessibilityLabel("Connect \(phones.name(endpoint))")
+    }
+
     private var waiting: some View {
-        let asks = phones.devices.contains { $0.state == .unauthorized }
         let text: String = if asks {
             "Unlock the phone, and allow debugging from this Mac."
         } else if let problem = phones.problem {
@@ -202,43 +172,17 @@ struct HomeView: View {
         } else {
             "A phone already paired connects by itself when its Wireless debugging is on."
         }
-        return Tile {
-            VStack(alignment: .leading, spacing: 14) {
-                Mascot().frame(width: 150, height: 90).frame(maxWidth: .infinity).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(asks ? "The phone is asking for you" : "Waiting for a phone")
-                        .font(.system(size: 23, weight: .heavy)).foregroundStyle(Theme.ink)
-                    Text(text).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+        return Section {
+            VStack(spacing: 8) {
+                Mascot().frame(width: 176, height: 78).accessibilityHidden(true)
+                Text(asks ? "The Phone Is Asking for You" : "Waiting for a Phone").font(.title2.bold())
+                Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button { phones.pairing = .qr } label: { Label("Pair with a QR Code", systemImage: "qrcode") }
-                    .buttonStyle(PillStyle(main: true, height: 38))
-                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction).padding(.top, 6)
             }
-            .frame(maxHeight: .infinity)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
         }
-    }
-
-    private var guide: some View {
-        Tile {
-            VStack(alignment: .leading, spacing: 8) {
-                SmallLabel("The first time")
-                step("1. Turn on the developer options", "In Settings › About phone, touch the build number 7 times. On a Xiaomi, the OS version.")
-                step("2. Without a cable", "In the developer options turn on Wireless debugging, on the same Wi-Fi as this Mac. Then pair with the QR code. It needs Android 11.")
-                step("Or with a cable", "Turn on USB debugging instead, plug the phone in, and allow this Mac.")
-                step("On a Xiaomi, Redmi or POCO", "Turn on USB debugging (Security settings) too, or you can see the phone but not touch it.")
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
-        }
-    }
-
-    private func step(_ title: String, _ detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 13.5, weight: .bold)).foregroundStyle(Theme.ink)
-            Text(detail).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.ink2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.top, 4)
     }
 }
