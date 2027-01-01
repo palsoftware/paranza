@@ -1,6 +1,3 @@
-// Adapted from DroidMirroring (https://github.com/matyle/droidMirroring-mac), and changed for Paranza.
-// Copyright 2026 matyle and macDros contributors. Licensed under the Apache License, Version 2.0.
-
 import SwiftUI
 
 /// The window with the phones. Each phone opens in the other one.
@@ -54,10 +51,10 @@ struct HomeView: View {
         .frame(minWidth: 460, minHeight: 360)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { phones.addPhone() } label: { Label("Add Phone", systemImage: "plus") }.help("Add a phone over Wi-Fi")
+                Button { phones.pairing = true } label: { Label("Add Phone", systemImage: "plus") }.help("Add a phone over Wi-Fi")
             }
         }
-        .sheet(item: $phones.pairing) { PairingView(mode: $0) }
+        .sheet(isPresented: $phones.pairing) { PairingView() }
         .tint(Theme.accent)
     }
 
@@ -192,7 +189,7 @@ struct HomeView: View {
                 Mascot(pose: asks ? nil : .searching).frame(width: 192, height: 80).id(asks).accessibilityHidden(true)
                 Text(asks ? "The Phone Is Asking for You" : "Waiting for a Phone").font(.title2.bold())
                 Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button { phones.pairing = .qr } label: { Label("Pair with a QR Code", systemImage: "qrcode") }
+                Button { phones.pairing = true } label: { Label("Pair with a QR Code", systemImage: "qrcode") }
                     .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction).padding(.top, 6)
             }
             .multilineTextAlignment(.center)

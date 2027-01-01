@@ -107,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     @MainActor @objc func addPhone(_ sender: Any?) {
         showPhones(nil)
-        Phones.shared.addPhone()
+        Phones.shared.pairing = true
     }
 
     /// The phone in front, or the one chosen in the home
@@ -156,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         if titleBar.pinned { titleBar.show() }
-        Phones.shared.pairing = nil
+        Phones.shared.pairing = false
         home.orderOut(nil)
     }
 

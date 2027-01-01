@@ -132,9 +132,11 @@ func selfTest() {
     precondition(phones[1].phoneID == "x" && phones[1].version == "16" && phones[1].name == "Market")
     phones[1].complete(with: "error: closed")
     precondition(phones[1].phoneID == "x")
+    precondition(Device(id: "a", serial: "0123456789ABCDEF").phoneID == "a" && Device(id: "a", serial: "0123X").phoneID == "0123X")
+    precondition(Device.parse("").isEmpty && Device.parse("a\toffline\n").map(\.state) == [.offline])
 
     precondition(WirelessEndpoint.parse(" 192.168.1.8:37531 ")?.address == "192.168.1.8:37531")
-    precondition(["", "192.168.1.8", "192.168.1.8:0", "1.2:3", "127.0.0.1:5", "a.b.c.d:5", "1.2.3.4:+5"]
+    precondition(["", "192.168.1.8", "192.168.1.8:0", "1.2:3", "127.0.0.1:5", "a.b.c.d:5", "1.2.3.4:+5", "1.2.3.4:65536", "0.1.2.3:5", "224.0.0.1:5", "1.2.3.256:5"]
         .allSatisfy { WirelessEndpoint.parse($0) == nil })
     let endpoint = WirelessEndpoint(kind: .connect, service: "adb-x-y", host: "192.168.1.8", port: 5)
     precondition(endpoint.matches(phones[1]) && !endpoint.matches(phones[0]))
@@ -489,20 +491,24 @@ private func testClipboard() {
 private func testReconnection() {
     let a = WirelessEndpoint(kind: .connect, service: "a", host: "192.168.1.2", port: 1)
     let b = WirelessEndpoint(kind: .connect, service: "b", host: "192.168.1.3", port: 2)
-    func next(
-        sheet: Bool = false, known: Set<String> = [a.id, b.id], suspended: Set<String> = [], devices: [Device] = [],
-        attempts: [String: Int] = [:]
-    ) -> WirelessEndpoint? {
-        Phones.next(of: [a, b], sheet: sheet, known: known, suspended: suspended, devices: devices, attempts: attempts)
+    func missing(
+        in endpoints: [WirelessEndpoint]? = nil, sheet: Bool = false, known: Set<String> = [a.id, b.id], suspended: Set<String> = [],
+        devices: [Device] = []
+    ) -> [WirelessEndpoint] {
+        Phones.missing(in: endpoints ?? [a, b], sheet: sheet, known: known, suspended: suspended, devices: devices)
     }
-    precondition(next() == a)
-    precondition(next(attempts: [a.address: 1]) == b, "in turn, or a dead one would keep the others out")
-    precondition(next(known: [b.id]) == b, "only the paired ones")
-    precondition(next(known: []) == nil)
-    precondition(next(sheet: true) == nil, "not while the user is adding a phone")
-    precondition(next(suspended: [a.id]) == b, "not one disconnected by the user")
-    precondition(next(devices: [Device(id: a.address, state: .unauthorized)]) == b, "not one which refuses this Mac")
-    precondition(next(devices: [Device(id: "usb", state: .online)]) == nil, "one phone is enough")
+    precondition(Set(missing()) == [a, b], "all, or a dead one would keep the others out")
+    precondition(missing(known: [b.id]) == [b], "only the paired ones")
+    precondition(missing(known: []).isEmpty)
+    precondition(missing(sheet: true).isEmpty, "not while the user is adding a phone")
+    precondition(missing(suspended: [a.id]) == [b], "not one disconnected by the user")
+    precondition(missing(devices: [Device(id: a.address, state: .unauthorized)]) == [b], "not one which refuses this Mac")
+    precondition(missing(devices: [Device(id: "usb", state: .online)]).isEmpty, "one phone is enough")
+    let again = WirelessEndpoint(kind: .connect, service: "a (2)", host: "192.168.1.2", port: 3)
+    precondition(missing(in: [a, again], known: [a.id]) == [again, a], "first the last one which the phone has announced")
+    precondition(WirelessEndpoint.connection(afterPairing: "", guid: "a", in: [a, again, b]) == again)
+    precondition(WirelessEndpoint.connection(afterPairing: "192.168.1.3", guid: nil, in: [a, b]) == b)
+    precondition((0...9).map(Phones.pause) == [1, 2, 4, 8, 16, 32, 60, 60, 60, 60])
 
     // The answers of adb 37 when the phone has forgotten this Mac, and when its port is closed
     precondition(Phones.isRefusal("failed to connect to 192.168.1.2:43021\n"))
@@ -552,8 +558,10 @@ private func testReconnection() {
     precondition(WirelessEndpoint.phoneID("adb-S-1-x._adb-tls-connect._tcp") == "S-1" && WirelessEndpoint.phoneID("192.168.1.2") == nil)
     let page = WirelessEndpoint(kind: .pairing, service: "adb-S1-x", host: "192.168.1.2", port: 3)
     let scanned = WirelessEndpoint(kind: .pairing, service: "Paranza-1234ABCD", host: "192.168.1.2", port: 4)
-    precondition(WirelessEndpoint.codePage(of: "S1", in: [scanned, page]) == page)
-    precondition(WirelessEndpoint.codePage(of: "S2", in: [scanned, page]) == nil, "the code of another phone")
+    precondition(WirelessEndpoint.codePages(of: "S1", in: [scanned, page]) == [page])
+    precondition(WirelessEndpoint.codePages(of: "S2", in: [scanned, page]).isEmpty, "the code of another phone")
+    precondition(WirelessEndpoint.codePages(of: nil, in: [scanned, page]) == [page], "not one which has scanned")
+    precondition(WirelessEndpoint.code("12 34-567٣") == "123456")
     let old = try? JSONDecoder().decode(CompanionLink.State.self, from: Data(#"{"version":4,"debugging":true,"restarted":false}"#.utf8))
     precondition(old != nil && old?.developer == nil, "an older companion still talks")
 

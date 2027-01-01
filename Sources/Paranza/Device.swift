@@ -1,6 +1,3 @@
-// Adapted from DroidMirroring (https://github.com/matyle/droidMirroring-mac), and changed for Paranza.
-// Copyright 2026 matyle and macDros contributors. Licensed under the Apache License, Version 2.0.
-
 import Foundation
 
 /// A phone as adb sees it. The same phone is there twice when it has both the cable and the Wi-Fi.
@@ -13,23 +10,17 @@ struct Device: Identifiable, Hashable {
     var serial = "" // of the phone itself, the same with the cable and over Wi-Fi
     var version = "" // of Android
 
-    var phoneID: String { ["", "unknown", "0123456789abcdef"].contains(serial.lowercased()) ? id : serial }
-    var wireless: Bool { id.contains(":") || id.contains("._adb") }
+    /// The cable and the Wi-Fi have another id, the phone is the same. Some makers leave a serial which is not one.
+    var phoneID: String { serial.isEmpty || serial == "unknown" || "0123456789abcdef".hasPrefix(serial.lowercased()) ? id : serial }
+    var wireless: Bool { id.contains(#/:|\._adb/#) }
 
     /// The answer of "host:track-devices-l"
     static func parse(_ list: String) -> [Device] {
-        list.split(separator: "\n").compactMap { line in
-            // "adb-1234-abcd (2)._adb-tls-connect._tcp": when the network still remembers the one before
-            guard let start = line.prefixMatch(of: #/(\S+ \(\d+\)\S*|\S+)\s+/#) else { return nil }
-            let parts = [String(start.1)] + line[start.range.upperBound...].split(whereSeparator: \.isWhitespace).map(String.init)
-            guard parts.count >= 2 else { return nil }
-            let model = parts.first { $0.hasPrefix("model:") }?.dropFirst(6).replacingOccurrences(of: "_", with: " ")
-            let state: State = switch parts[1] {
-            case "device": .online
-            case "unauthorized": .unauthorized
-            default: .offline
-            }
-            return Device(id: parts[0], state: state, name: model ?? parts[0])
+        // The name has a space in "adb-1234-abcd (2)._adb-tls-connect._tcp": when the network still remembers the one before
+        list.matches(of: #/(?m)^(\S+(?: \(\d+\)\S*)?)\s+(\w+)(.*)$/#).map { line in
+            let model = line.3.firstMatch(of: #/model:(\S+)/#)?.1.replacing("_", with: " ")
+            let states = ["device": State.online, "unauthorized": .unauthorized]
+            return Device(id: String(line.1), state: states[String(line.2)] ?? .offline, name: model.map { String($0) } ?? String(line.1))
         }
     }
 

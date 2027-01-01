@@ -1,6 +1,3 @@
-// Adapted from DroidMirroring (https://github.com/matyle/droidMirroring-mac), and changed for Paranza.
-// Copyright 2026 matyle and macDros contributors. Licensed under the Apache License, Version 2.0.
-
 import SwiftUI
 
 enum Theme {
@@ -76,7 +73,7 @@ struct PhoneStateView: View {
 
     var body: some View {
         if state == .unpaired(developerOptions: true) {
-            PairAgain(phoneID: phoneID)
+            PairingPane(phoneID: phoneID)
         } else {
             VStack(spacing: 10) {
                 Mascot(pose: pose).frame(width: 144, height: 120).id(pose).accessibilityHidden(true)
@@ -111,7 +108,7 @@ struct PhoneStateButton: View {
         switch state {
         case .ready, .connecting: button("Connect") { phones.connect(phoneID: phoneID) }.disabled(phones.busy)
         case .debuggingOff: button("Connect") { phones.turnOn(phoneID) }
-        case .unpaired(true): button("Pair Again") { phones.pairing = .qr }
+        case .unpaired(true): button("Pair Again") { phones.pairing = true }
         default: EmptyView()
         }
     }

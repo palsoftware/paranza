@@ -19,8 +19,8 @@ catch. Here they are your phone and your Mac.
   phone, or a button to connect it, with the optional companion. If you prefer the 6-digit code, open
   it on the phone: the window asks for it by itself. The companion
   shows a notification which opens the right settings, and turns the developer options on if they are off
-- The + of that window adds a phone, by scanning a QR code, or with the 6-digit code of Android, or
-  by address
+- The + of that window adds a phone: scan its QR code, or open the 6-digit code on the phone and write it. If the phone
+  is not found, write its address too
 - Drop files and folders on the phone, or on that window, to send them to `Download/Paranza`; APKs
   are installed. Or choose them with Send Files in the File menu. Nothing on the phone is replaced: a name already there gets a number, and the
   characters which Android refuses become a dash. If the connection drops, the file is sent again
@@ -245,8 +245,8 @@ and turn debugging off when you don't need it.
 Copyright 2026 palsoftware. Paranza is free software under the [GNU General Public License, version 3](LICENSE).
 
 It contains parts by others, under the Apache License 2.0. `Resources/scrcpy-server` is part of scrcpy, copyright
-Genymobile and Romain Vimont. The icons of the shortcuts are Material Icons by Google. Some source files are adapted
-from another project, and say so at the top. The licenses are in `Resources/`.
+Genymobile and Romain Vimont, with its license in `Resources/LICENSE-scrcpy`. The icons of the shortcuts are Material
+Icons by Google.
 The app also contains adb, by the Android Open Source Project, with its notices in `LICENSE-adb`.
 
 Paranza is not affiliated with Google, Genymobile or the scrcpy project. Android is a

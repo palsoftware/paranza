@@ -1,7 +1,4 @@
-// Adapted from DroidMirroring (https://github.com/matyle/droidMirroring-mac), and changed for Paranza.
-// Copyright 2026 matyle and macDros contributors. Licensed under the Apache License, Version 2.0.
-
-import AppKit
+import dnssd
 import Network
 
 /// What a phone with Wireless debugging announces on the network
@@ -26,137 +23,150 @@ struct WirelessEndpoint: Identifiable, Hashable {
         phone.wholeMatch(of: #/adb-(.+)-[^-]+\._adb-tls-connect\._tcp/#).map { String($0.1) }
     }
 
-    /// The page with the 6 digits, open on this phone. A phone which has scanned a QR code uses the name in it.
-    static func codePage(of phoneID: String, in endpoints: [Self]) -> Self? {
-        endpoints.first { $0.kind == .pairing && Self.phoneID("\($0.service).\(Kind.connect.rawValue)") == phoneID }
+    /// The pages with the 6 digits, open on this phone or on any. A phone which has scanned a QR code uses the name in it.
+    static func codePages(of phoneID: String?, in endpoints: [Self]) -> [Self] {
+        endpoints.filter {
+            guard $0.kind == .pairing, let id = Self.phoneID("\($0.service).\(Kind.connect.rawValue)") else { return false }
+            return phoneID == nil || id == phoneID
+        }
     }
 
-    func matches(_ device: Device) -> Bool {
-        kind == .connect && (device.id == address || (!service.isEmpty && (device.id == id || device.id == id + ".")))
-    }
+    /// What the user writes or pastes, as a pairing code
+    static func code(_ text: String) -> String { String(text.filter("0123456789".contains).prefix(6)) }
 
-    /// The port for pairing lasts a moment: then connect to the other one, of the same phone
+    /// adb calls a phone by address or by name, sometimes with a dot at the end
+    func matches(_ device: Device) -> Bool { kind == .connect && [address, id, "\(id)."].contains(device.id) }
+
+    /// The network may still remember a phone as it was before, with a port which is closed: the name with the higher
+    /// number, which is the longer one, is the last
+    static func newestFirst(_ endpoints: [Self]) -> [Self] { endpoints.sorted { ($0.service.count, $0.service) > ($1.service.count, $1.service) } }
+
+    /// Where to connect the phone just paired
     static func connection(afterPairing host: String, guid: String?, in endpoints: [Self]) -> Self? {
-        let candidates = endpoints.filter { $0.kind == .connect && $0.host == host }
-        if let guid { return candidates.first { $0.service == guid } }
-        return candidates.count == 1 ? candidates[0] : nil
+        newestFirst(endpoints.filter { endpoint in
+            endpoint.kind == .connect && (guid.map { endpoint.phone == "\($0).\(endpoint.kind.rawValue)" } ?? (endpoint.host == host))
+        }).first
     }
 
     /// An address written by the user
-    static func parse(_ input: String, kind: Kind = .connect) -> Self? {
-        let fields = input.split(separator: ":", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard fields.count == 2, fields[0].split(separator: ".").count == 4, let address = IPv4Address(fields[0]),
-            !address.isLoopback, !address.isMulticast, ![0, 255].contains(address.rawValue[0]),
-            fields[1].allSatisfy({ $0.isASCII && $0.isNumber }), let port = Int(fields[1]), 1...65535 ~= port
+    static func parse(_ text: String, kind: Kind = .connect) -> Self? {
+        guard let (_, host, number) = text.wholeMatch(of: #/\s*(\d+\.\d+\.\d+\.\d+)\s*:\s*(\d+)\s*/#)?.output,
+            let first = IPv4Address(String(host))?.rawValue.first, 1..<224 ~= first, first != 127, // of a single device, and not this Mac
+            let port = UInt16(number), port > 0
         else { return nil }
-        return Self(kind: kind, service: "", host: fields[0], port: port)
+        return Self(kind: kind, service: "", host: String(host), port: Int(port))
     }
 }
 
 /// Finds the phones on the network, and follows them when they change address
 @MainActor
-final class WirelessBrowser: NSObject, @preconcurrency NetServiceDelegate {
+final class WirelessBrowser {
+    private struct Service: Hashable {
+        let kind: WirelessEndpoint.Kind
+        let name: String
+    }
+
     var changed: ([WirelessEndpoint]) -> Void = { _ in }
     /// macOS does not let Paranza look at the local network
     var denied: (Bool) -> Void = { _ in }
 
-    private var endpoints: [WirelessEndpoint] = []
     private var browsers: [WirelessEndpoint.Kind: NWBrowser] = [:]
-    private var pending: [String: NetService] = [:]
-    private var retries: [String: Task<Void, Never>] = [:]
-    private var found: [String: (kind: WirelessEndpoint.Kind, name: String)] = [:]
-    private var generation = 0
+    private var lookups: [Service: Lookup] = [:]
+    private var endpoints: [Service: WirelessEndpoint] = [:]
+    private var asking: Task<Void, Never>?
 
     func restart() {
-        generation += 1
-        browsers.values.forEach { $0.cancel() }
-        for id in found.keys { forget(id) }
-        endpoints = []
-        for kind in WirelessEndpoint.Kind.allCases { browsers[kind] = browse(kind) }
+        (lookups, endpoints) = ([:], [:])
+        WirelessEndpoint.Kind.allCases.forEach(browse)
+        asking?.cancel()
+        // The system tells each change, but the Wi-Fi may lose what the phone announces
+        asking = Task { [weak self] in
+            for turn in 1... {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self else { return }
+                for service in self.lookups.keys where self.endpoints[service] == nil || turn % 5 == 0 { self.look(up: service) }
+            }
+        }
     }
 
-    /// A new search asks at once. An old one asks more and more rarely, and the Wi-Fi may lose what the phone announces.
+    /// A new search asks at once. An old one asks more and more rarely, and the Wi-Fi may lose the answer.
     func askForPairing() {
-        guard !found.values.contains(where: { $0.kind == .pairing }) else { return }
-        browsers[.pairing]?.cancel()
-        browsers[.pairing] = browse(.pairing)
+        if !lookups.keys.contains(where: { $0.kind == .pairing }) { browse(.pairing) }
     }
 
-    private func browse(_ kind: WirelessEndpoint.Kind) -> NWBrowser {
-        let current = generation
+    private func browse(_ kind: WirelessEndpoint.Kind) {
+        browsers[kind]?.cancel()
         let browser = NWBrowser(for: .bonjour(type: kind.rawValue, domain: "local."), using: NWParameters())
-        browser.stateUpdateHandler = { [weak self] state in
+        browsers[kind] = browser
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
             MainActor.assumeIsolated {
-                guard let self, current == self.generation else { return }
+                guard let self, let browser, self.browsers[kind] === browser else { return }
                 switch state {
                 case .ready: self.denied(false)
-                case .failed(.dns(-65570)), .waiting(.dns(-65570)): self.denied(true) // kDNSServiceErr_PolicyDenied
+                case .failed(.dns(let error)), .waiting(.dns(let error)): if error == kDNSServiceErr_PolicyDenied { self.denied(true) }
                 default: break
                 }
             }
         }
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
             MainActor.assumeIsolated {
-                guard let self, current == self.generation else { return }
-                let names = Set(results.compactMap { result -> String? in
-                    if case let .service(name, _, _, _) = result.endpoint { name } else { nil }
+                guard let self, let browser, self.browsers[kind] === browser else { return }
+                let services = Set(results.compactMap { result -> Service? in
+                    guard case .service(let name, _, _, _) = result.endpoint else { return nil }
+                    return Service(kind: kind, name: name)
                 })
-                for (id, service) in self.found where service.kind == kind && !names.contains(service.name) {
-                    self.forget(id)
-                    self.endpoints.removeAll { $0.id == id }
+                for gone in self.lookups.keys where gone.kind == kind && !services.contains(gone) {
+                    (self.lookups[gone], self.endpoints[gone]) = (nil, nil)
                 }
-                self.changed(self.endpoints)
-                for name in names where self.found["\(name).\(kind.rawValue)"] == nil {
-                    self.found["\(name).\(kind.rawValue)"] = (kind, name)
-                    self.resolve("\(name).\(kind.rawValue)")
-                }
+                for new in services where self.lookups[new] == nil { self.look(up: new) }
+                self.tell()
             }
         }
         browser.start(queue: .main)
-        return browser
     }
 
-    private func forget(_ id: String) {
-        retries.removeValue(forKey: id)?.cancel()
-        pending.removeValue(forKey: id)?.stop()
-        found[id] = nil
-    }
-
-    private func resolve(_ id: String) {
-        guard let (kind, name) = found[id] else { return }
-        pending[id]?.stop()
-        let service = NetService(domain: "local.", type: kind.rawValue + ".", name: name)
-        pending[id] = service
-        service.delegate = self
-        service.resolve(withTimeout: kind == .pairing ? 2 : 4) // the user is waiting with the code in hand
-    }
-
-    func netServiceDidResolveAddress(_ sender: NetService) { finish(sender) }
-    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) { finish(sender) }
-
-    private func finish(_ service: NetService) {
-        guard let id = pending.first(where: { $0.value === service })?.key, let (kind, name) = found[id] else { return }
-        pending[id] = nil
-        let hosts = (service.addresses ?? []).compactMap(Self.ipv4)
-        let endpoint = hosts.first { WirelessEndpoint.parse("\($0):\(service.port)") != nil }
-            .map { WirelessEndpoint(kind: kind, service: name, host: $0, port: service.port) }
-        service.stop()
-        if let endpoint, !endpoints.contains(endpoint) {
-            endpoints = (endpoints.filter { $0.id != id } + [endpoint]).sorted { $0.id < $1.id }
-            changed(endpoints)
-        }
-        // The port changes without any notice when Wireless debugging is turned off and on
-        retries[id]?.cancel()
-        retries[id] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(endpoint != nil ? 25 : kind == .pairing ? 0.5 : 5))
-            if !Task.isCancelled { self?.resolve(id) }
+    private func look(up service: Service) {
+        lookups[service] = Lookup(service.name, service.kind.rawValue) { [weak self] host, port in
+            guard let self, WirelessEndpoint.parse("\(host):\(port)") != nil else { return }
+            self.endpoints[service] = WirelessEndpoint(kind: service.kind, service: service.name, host: host, port: port)
+            self.tell()
         }
     }
 
-    private static func ipv4(_ address: Data) -> String? {
-        guard address.count >= MemoryLayout<sockaddr_in>.size else { return nil }
-        let address = address.withUnsafeBytes { $0.loadUnaligned(as: sockaddr_in.self) }
-        return address.sin_family == AF_INET ? String(cString: inet_ntoa(address.sin_addr)) : nil
+    private func tell() { changed(endpoints.values.sorted { $0.id < $1.id }) }
+}
+
+/// The address and the port of a service, now and at each change, as long as this object lives. On the main thread.
+/// NWBrowser gives only the name, and adb needs the address.
+private final class Lookup {
+    private var service: DNSServiceRef?
+    private var address: DNSServiceRef?
+    private var port = 0
+    private let found: @MainActor (String, Int) -> Void
+
+    init(_ name: String, _ type: String, found: @escaping @MainActor (String, Int) -> Void) {
+        self.found = found
+        let error = DNSServiceResolve(&service, 0, 0, name, type, "local.", { _, _, interface, error, _, host, port, _, _, context in
+            guard error == kDNSServiceErr_NoError, let host, let context else { return }
+            Unmanaged<Lookup>.fromOpaque(context).takeUnretainedValue().ask(host, Int(UInt16(bigEndian: port)), interface)
+        }, Unmanaged.passUnretained(self).toOpaque())
+        if error == kDNSServiceErr_NoError { DNSServiceSetDispatchQueue(service, .main) }
+    }
+
+    private func ask(_ host: UnsafePointer<CChar>, _ port: Int, _ interface: UInt32) {
+        self.port = port
+        if let address { DNSServiceRefDeallocate(address) }
+        address = nil
+        let error = DNSServiceGetAddrInfo(&address, 0, interface, DNSServiceProtocol(kDNSServiceProtocol_IPv4), host, { _, flags, _, error, _, address, _, context in
+            guard error == kDNSServiceErr_NoError, flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0, let address, let context else { return }
+            let host = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { String(cString: inet_ntoa($0.pointee.sin_addr)) }
+            let lookup = Unmanaged<Lookup>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { lookup.found(host, lookup.port) }
+        }, Unmanaged.passUnretained(self).toOpaque())
+        if error == kDNSServiceErr_NoError { DNSServiceSetDispatchQueue(address, .main) }
+    }
+
+    deinit {
+        for query in [address, service] { if let query { DNSServiceRefDeallocate(query) } }
     }
 }
