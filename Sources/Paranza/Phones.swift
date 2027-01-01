@@ -172,7 +172,7 @@ final class Phones: ObservableObject {
     }
 
     private func update(_ list: [Device], _ problem: String?) {
-        let wasOnline = !online.isEmpty
+        let before = online
         (all, self.problem) = (list, problem)
         // adb may have the same phone twice, by address and by name: keep the one already chosen
         var chosen: [String: String] = [:]
@@ -187,11 +187,18 @@ final class Phones: ObservableObject {
             waking.removeValue(forKey: phoneID)?.cancel()
         }
         rememberServices()
-        if !busy, !online.isEmpty, !wasOnline || notice?.level == .error { (notice, pairedHost, attempts) = (nil, nil, [:]) }
+        if !busy, !online.isEmpty, before.isEmpty || notice?.level == .error { (notice, pairedHost, attempts) = (nil, nil, [:]) }
         schedule()
         if opensAlone, mayOpenAlone, opened == nil, !busy {
             let last = defaults.string(forKey: "lastPhone")
             if let device = online.first(where: { $0.phoneID == last }) ?? online.first { open(device) }
+        }
+        // The companion may wait at the last step of its guide. For the phone in the window, AppDelegate does it.
+        for device in online where device.phoneID != opened && !before.contains(where: { $0.phoneID == device.phoneID }) {
+            Task {
+                let state = await Task.detached { Companion.state(serial: device.id) }.value
+                if state == .unlinked, opened != device.phoneID { linkCompanion(device) }
+            }
         }
     }
 
@@ -438,14 +445,18 @@ final class Phones: ObservableObject {
         Task { await sendAll() }
     }
 
+    private var unlinkable = Set<String>() // by phoneID: they refused, and the user knows it
+
     /// The companion is already on the phone: only its permission is missing
     func linkCompanion(_ device: Device) {
         Task {
             do {
                 let result = try await Self.ask(Companion.allow(serial: device.id))
                 guard result.done else { throw PhoneError(Self.reason(notSent: result.text)) }
+                unlinkable.remove(device.phoneID)
                 CompanionLink.shared.pair(device.phoneID, serial: device.id)
             } catch {
+                guard unlinkable.insert(device.phoneID).inserted else { return } // not at every connection
                 transfer = Notice(.error, "Paranza Companion is not connected", error.localizedDescription)
             }
         }

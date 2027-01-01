@@ -31,9 +31,11 @@ import java.util.Locale;
 /** How to pair the first time, then what is on, and whether Paranza is there. When it went off by itself, opening this screen turns Wireless debugging on. */
 public class MainActivity extends Activity {
     private static final int ON = 1, OFF = 2;
+    private static final int HERE = -1, NO_WIFI = 0, DEVELOPER = 1, DEBUGGING = 2, PAIRING = 3, DONE = 4;
     private static final int[][] CHECKED = {{android.R.attr.state_checked}, {}};
     // Android may answer later: it asks about a new network, and turns it off again without a Wi-Fi
-    private final ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ContentObserver observer = new ContentObserver(handler) {
         @Override public void onChange(boolean self) { update(); }
     };
     private final Runnable changed = this::update;
@@ -46,6 +48,10 @@ public class MainActivity extends Activity {
     private TextView status;
     private RadioGroup choices;
     private Button open; // in the place of the choices, until the first pairing
+    private int left = HERE; // the step for which the user is in the settings
+    private int awaited, done; // times
+    // Android tells the changes to who is behind only after 10 seconds. It stops after 10 minutes: the user has given up.
+    private final Runnable watch = this::watch;
     private boolean apart; // no Mac since this screen is open: the next one is a meeting
 
     @Override protected void onCreate(Bundle state) {
@@ -94,8 +100,14 @@ public class MainActivity extends Activity {
         open.setAllCaps(false);
         open.setBackground(new ColorDrawable(Mascot.COLOR));
         open.setMinHeight(2 * space);
-        open.setOnClickListener(view -> startActivity(
-            Debugging.hasWifi(this) ? new Intent(this, PairActivity.class) : new Intent(Settings.Panel.ACTION_WIFI)));
+        open.setOnClickListener(view -> {
+            left = step();
+            awaited = done = 0;
+            handler.removeCallbacks(watch);
+            handler.post(watch);
+            // In this same task, or Android would not let this screen come back by itself
+            startActivity(left == NO_WIFI ? new Intent(Settings.Panel.ACTION_WIFI) : PairActivity.page(this));
+        });
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -113,6 +125,10 @@ public class MainActivity extends Activity {
         });
         setContentView(page);
         getContentResolver().registerContentObserver(Settings.Global.getUriFor(Debugging.SETTING), false, observer);
+        getContentResolver().registerContentObserver(
+            Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED), false, observer);
+        getSystemService(ConnectivityManager.class).registerNetworkCallback(
+            new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifi, handler);
         Link.onChange = changed;
         if (Debugging.isOffByItself(this)) Debugging.turnOn(getApplicationContext());
     }
@@ -121,19 +137,19 @@ public class MainActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         Link.start(this);
-        getSystemService(ConnectivityManager.class).registerNetworkCallback(
-            new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifi,
-            new Handler(Looper.getMainLooper()));
         update(); // the user may come back from the settings
     }
 
-    @Override protected void onStop() {
-        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifi);
-        super.onStop();
+    @Override protected void onResume() {
+        super.onResume();
+        left = HERE;
+        handler.removeCallbacks(watch);
     }
 
     @Override protected void onDestroy() {
         getContentResolver().unregisterContentObserver(observer);
+        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifi);
+        handler.removeCallbacks(watch);
         if (Link.onChange == changed) Link.onChange = null; // a new screen may be there before the old one goes
         super.onDestroy();
     }
@@ -153,6 +169,21 @@ public class MainActivity extends Activity {
             Debugging.turnOff(getApplicationContext());
         }
         update();
+    }
+
+    private int step() {
+        if (Debugging.isAllowed(this)) return DONE;
+        if (!Debugging.hasWifi(this)) return NO_WIFI;
+        if (!Debugging.isDeveloper(this)) return DEVELOPER;
+        return Debugging.isOn(this) ? PAIRING : DEBUGGING;
+    }
+
+    /** When the step is done, this screen comes back by itself */
+    private void watch() {
+        // Not at once: on a new network Android turns Wireless debugging on, off, and asks. The user also sees what happened.
+        done = step() > left ? done + 1 : 0;
+        if (done == 3) startActivity(new Intent(this, MainActivity.class));
+        else if (++awaited < 1200) handler.postDelayed(watch, 500);
     }
 
     private void update() {
@@ -175,13 +206,14 @@ public class MainActivity extends Activity {
 
     /** Until Paranza gives the permission. Android lets only the user do these steps. */
     private void guide() {
-        if (!Debugging.hasWifi(this)) {
+        int step = step();
+        if (step == NO_WIFI) {
             open.setText("Open Wi-Fi");
             show(Mascot.Pose.FAINTED, "Connect this phone to the same Wi-Fi as your Mac.");
-        } else if (!Debugging.isDeveloper(this)) {
+        } else if (step == DEVELOPER) {
             open.setText("Open About Phone");
             show(Mascot.Pose.POINTING, "Step 1 of 3\n" + whereToTouch());
-        } else if (!Debugging.isOn(this)) {
+        } else if (step == DEBUGGING) {
             open.setText("Open Developer Options");
             show(Mascot.Pose.POINTING, "Step 2 of 3\nTurn on Wireless debugging, and always allow it on this network.");
         } else {
@@ -194,9 +226,9 @@ public class MainActivity extends Activity {
     /** The line which turns on the developer options is not in the same place on every phone */
     private static String whereToTouch() {
         switch (Build.MANUFACTURER.toLowerCase(Locale.ROOT)) {
-            case "xiaomi": return "Touch “OS version” 7 times, then come back here.";
-            case "samsung": return "Touch “Software information”, then “Build number” 7 times, and come back here.";
-            default: return "Touch “Build number” 7 times, near the end of the page, then come back here.";
+            case "xiaomi": return "Touch “OS version” 7 times.";
+            case "samsung": return "Touch “Software information”, then “Build number” 7 times.";
+            default: return "Touch “Build number” 7 times, near the end of the page.";
         }
     }
 

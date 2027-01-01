@@ -232,8 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                             if state == .ready {
                                 CompanionLink.shared.pair(target.phoneID, serial: phone.serial)
                             } else if state == .unlinked {
-                                // Once, so a phone that refuses does not show the error at every connection
-                                if self.offered.insert(target.phoneID).inserted { Phones.shared.linkCompanion(target) }
+                                Phones.shared.linkCompanion(target)
                             } else if Companion.offers {
                                 self.offerCompanion(state, target, name: target.name)
                             }

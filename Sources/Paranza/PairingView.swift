@@ -35,7 +35,7 @@ struct PairingView: View {
             Divider()
             footer.padding(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
         }
-        .frame(width: 560, height: 450)
+        .frame(width: 680, height: 540)
         .tint(Theme.accent)
         .onChange(of: mode) { _, mode in
             (code, selection) = ("", nil)
@@ -103,7 +103,7 @@ struct PairingView: View {
     private var qr: some View {
         Section {
             HStack(spacing: 18) {
-                PairingCode()
+                PairingCode().layoutPriority(1) // or the text takes half of the space
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Scan it with the phone").font(.headline)
                     Text("""
@@ -227,10 +227,10 @@ struct PairingCode: View {
     var body: some View {
         Image(nsImage: image)
             .interpolation(.none).resizable().scaledToFit()
-            .frame(width: 170, height: 170)
+            .frame(minWidth: 170, maxWidth: 280, minHeight: 170, maxHeight: 280) // large: a poor camera is not sharp up close
             .opacity(phones.busy ? 0.3 : 1)
-            .padding(10)
-            .background(.white, in: RoundedRectangle(cornerRadius: 8)) // a phone reads it only on white
+            .padding(28) // with the border of the image, the 4 modules of white which the standard asks
+            .background(.white, in: RoundedRectangle(cornerRadius: 8))
             .accessibilityLabel("QR code to pair the phone")
             .onChange(of: phones.candidates) { checkScanned() }
             .task {
