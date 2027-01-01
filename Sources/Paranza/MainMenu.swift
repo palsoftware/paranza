@@ -34,6 +34,7 @@ enum MainMenu {
             menu("File", [
                 item("Add Phone…", #selector(AppDelegate.addPhone)),
                 item("Send Files…", #selector(AppDelegate.sendFiles)),
+                item("Install Paranza Companion", #selector(AppDelegate.installCompanion)),
                 .separator(),
                 item("Close", #selector(NSWindow.performClose), "w"),
             ]),

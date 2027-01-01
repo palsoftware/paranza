@@ -27,8 +27,8 @@ catch. Here they are your phone and your Mac.
   picture and the sound together, or you can choose how long in the settings
 - The sound of the phone plays on the Mac, in time with the picture, and not on the
   phone. The speaker in the bar turns it off, to leave the sound on the phone. It needs Android 11
-- Paranza offers to install its Companion on the phone. When the phone restarts, Android turns off Wireless
-  debugging: open Paranza Companion on the phone to turn it on again, and Paranza connects by itself
+- Paranza Companion is the app for the phone. Paranza offers to install it, and it is in the File menu and the
+  settings too
 - When the connection drops, Paranza looks for the phone until it is back; the mascot waits with you
 - Click to tap, click and drag to swipe, right-click to go back
 - Fast and long swipes are shortcuts; the others turn pages, scroll lists and drag. Choose how fast
@@ -182,7 +182,7 @@ its own shell and deletes. That is why Android may call the sender "Shell". Its 
 `notify/Notify.java`: build it again with `notify/build.sh`, which needs the Android SDK and a JDK.
 
 The companion is `Resources/companion.apk`. adb installs it and gives it one permission, to change the protected
-settings of Android: it uses it only for Wireless debugging. Its source is in `companion/`: build it again with
+settings of Android. Its source is in `companion/`: build it again with
 `companion/build.sh`, which needs the Android SDK and a JDK. Remove it like any other app.
 It is signed with a key which is not in the repository, `~/.paranza/companion.keystore` or `PARANZA_KEY`. Without it
 the script uses the debug key of your Mac: Android then asks to remove the other Companion first.

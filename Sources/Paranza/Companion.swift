@@ -1,6 +1,6 @@
 import AppKit
 
-/// The small app for the phone which turns Wireless debugging on again after a restart: see companion/
+/// The app of Paranza for the phone: see companion/
 enum Companion {
     static let offerKey = "offerCompanion"
     static let file = Bundle.main.resourceURL!.appendingPathComponent("companion.apk")
@@ -30,12 +30,7 @@ enum Companion {
     @MainActor static func offer(over window: NSWindow, phone: String, install: @escaping () -> Void) {
         let alert = NSAlert()
         alert.messageText = "Do you want to install Paranza Companion on \(phone)?"
-        alert.informativeText = """
-            When the phone restarts, Android turns off Wireless debugging. Open this small app on the phone \
-            to turn it on again, and Paranza connects by itself.
-
-            Keep the phone at hand: it may ask you to confirm, only for a few seconds.
-            """
+        alert.informativeText = "Keep the phone at hand: it may ask you to confirm, only for a few seconds."
         alert.addButton(withTitle: "Yes")
         alert.addButton(withTitle: "No").keyEquivalent = "\u{1b}"
         alert.showsSuppressionButton = true

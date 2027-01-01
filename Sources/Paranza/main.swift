@@ -109,6 +109,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if panel.runModal() == .OK { Phones.shared.send(panel.urls, to: device) }
     }
 
+    @MainActor @objc func installCompanion(_ sender: Any?) {
+        if let device = receiver { Phones.shared.send([Companion.file], to: device) }
+    }
+
     @objc func sendShortcut(_ item: NSMenuItem) {
         if let shortcut = item.representedObject as? Flick.Shortcut { view.trigger(shortcut) }
     }
@@ -309,7 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.title = fullScreen ? "Exit Full Screen" : "Enter Full Screen"
             return view.landscape || fullScreen
         case #selector(sendShortcut): return phone != nil
-        case #selector(sendFiles): return receiver != nil
+        case #selector(sendFiles), #selector(installCompanion): return receiver != nil
         default: break
         }
         return true

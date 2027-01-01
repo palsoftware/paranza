@@ -82,6 +82,7 @@ private struct GeneralPane: View {
     @AppStorage("keyShortcuts") private var keys = KeyShortcuts<NSEvent>.enabled
     @AppStorage(ClipboardSync.enabledKey) private var clipboard = true
     @AppStorage(Companion.offerKey) private var companion = true
+    @ObservedObject private var phones = Phones.shared
     @State private var clipboardBlocked = ClipboardSync.blocked
 
     var body: some View {
@@ -90,7 +91,14 @@ private struct GeneralPane: View {
                 Toggle("Open the phone as soon as it is found", isOn: $opensAlone)
                 Toggle("Connect again to the phones already paired", isOn: $reconnects)
                     .onChange(of: reconnects) { Phones.shared.schedule() }
+            }
+            Section {
                 Toggle("Offer to install Paranza Companion", isOn: $companion)
+                LabeledContent("Paranza Companion") {
+                    Button("Install") { NSApp.sendAction(#selector(AppDelegate.installCompanion), to: nil, from: nil) }
+                        .disabled(phones.current == nil)
+                        .accessibilityLabel("Install Paranza Companion")
+                }
             }
             Section {
                 Toggle(isOn: toggle(audio, #selector(AppDelegate.toggleAudioCapture))) {
