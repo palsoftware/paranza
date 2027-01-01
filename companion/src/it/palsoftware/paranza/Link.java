@@ -1,0 +1,223 @@
+package it.palsoftware.paranza;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.database.ContentObserver;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyStore;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLServerSocket;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Talks with Paranza over the Wi-Fi, without adb: a line of JSON for each message, inside TLS. The Mac knows the
+ * certificate of this phone, and says its secret first. This phone tells its state then, and at every change.
+ */
+public class Link extends Service {
+    static final String TAG = "ParanzaCompanion";
+    private static final int HELLO = 5_000, SILENCE = 150_000; // ms. Paranza asks something every minute
+    private static final int LONGEST = 4096;
+
+    /** The Mac on the other side, or null */
+    static volatile String connectedTo;
+    static volatile Runnable onChange;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService workers = Executors.newCachedThreadPool();
+    private final Semaphore places = new Semaphore(8); // also for who has not said its secret yet
+    private final Map<String, Mac> macs = new ConcurrentHashMap<>();
+    private final ContentObserver observer = new ContentObserver(handler) {
+        @Override public void onChange(boolean self) { tellState(); }
+    };
+    private SSLServerSocket server;
+    private NsdManager.RegistrationListener announcement;
+    private boolean started;
+
+    private static final class Mac {
+        final Socket socket;
+        final String name;
+        Mac(Socket socket, String name) { this.socket = socket; this.name = name; }
+        synchronized void write(JSONObject message) throws IOException {
+            socket.getOutputStream().write((message + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+
+    @Override public int onStartCommand(Intent intent, int flags, int id) {
+        getSystemService(NotificationManager.class).createNotificationChannel(
+            new NotificationChannel("link", "Connection with Paranza", NotificationManager.IMPORTANCE_LOW));
+        startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        if (started) return START_STICKY;
+        if (!Pairing.exists(this)) { // the data of the app were deleted: Paranza pairs it again
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        started = true;
+        getContentResolver().registerContentObserver(Settings.Global.getUriFor(Debugging.SETTING), false, observer);
+        workers.execute(this::listen);
+        return START_STICKY;
+    }
+
+    @Override public void onDestroy() {
+        getContentResolver().unregisterContentObserver(observer);
+        handler.removeCallbacksAndMessages(null);
+        if (announcement != null) getSystemService(NsdManager.class).unregisterService(announcement);
+        close(server);
+        for (Mac mac : macs.values()) close(mac.socket);
+        workers.shutdownNow();
+        connectedTo = null;
+        super.onDestroy();
+    }
+
+    private Notification notification() {
+        String mac = connectedTo;
+        return new Notification.Builder(this, "link")
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setContentTitle(mac == null ? "Ready for Paranza" : "Connected to Paranza")
+            .setContentText(mac)
+            .setContentIntent(PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE))
+            .build();
+    }
+
+    private void listen() {
+        try {
+            KeyStore keys = KeyStore.getInstance(Pairing.KEYS);
+            keys.load(null);
+            KeyManagerFactory managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            managers.init(keys, null);
+            SSLContext tls = SSLContext.getInstance("TLS");
+            tls.init(managers.getKeyManagers(), null, null);
+            SSLServerSocket socket = (SSLServerSocket) tls.getServerSocketFactory().createServerSocket(0);
+            socket.setEnabledProtocols(new String[] {"TLSv1.3"});
+            server = socket;
+            handler.post(this::announce);
+            while (true) {
+                places.acquire();
+                try {
+                    Socket client = socket.accept();
+                    workers.execute(() -> { try { talk(client); } finally { places.release(); } });
+                } catch (IOException | RuntimeException e) {
+                    places.release();
+                    if (socket.isClosed()) return;
+                    Log.w(TAG, "not accepted", e);
+                }
+            }
+        } catch (GeneralSecurityException | IOException e) {
+            Log.e(TAG, "cannot listen", e);
+            handler.post(this::stopSelf); // Paranza starts it again at the next connection
+        } catch (InterruptedException e) { /* the service has ended */ }
+    }
+
+    private void announce() {
+        if (server.isClosed()) return;
+        NsdServiceInfo service = new NsdServiceInfo();
+        service.setServiceName(Pairing.id(this)); // a random number: it tells nothing of the phone
+        service.setServiceType("_paranza._tcp");
+        service.setPort(server.getLocalPort());
+        announcement = new NsdManager.RegistrationListener() {
+            @Override public void onServiceRegistered(NsdServiceInfo info) { Log.i(TAG, "announced"); }
+            @Override public void onRegistrationFailed(NsdServiceInfo info, int error) {
+                Log.w(TAG, "not announced: " + error);
+                handler.post(() -> { announcement = null; handler.postDelayed(Link.this::announce, 5000); });
+            }
+            @Override public void onServiceUnregistered(NsdServiceInfo info) {}
+            @Override public void onUnregistrationFailed(NsdServiceInfo info, int error) {}
+        };
+        getSystemService(NsdManager.class).registerService(service, NsdManager.PROTOCOL_DNS_SD, announcement);
+    }
+
+    private void talk(Socket socket) {
+        String id = null;
+        Mac mac = null;
+        try {
+            socket.setSoTimeout(HELLO);
+            InputStream input = new BufferedInputStream(socket.getInputStream());
+            JSONObject hello = new JSONObject(readLine(input));
+            id = hello.getString("mac");
+            if (!Pairing.accepts(this, id, hello.getString("secret"))) throw new IOException("not paired");
+            socket.setSoTimeout(SILENCE);
+            mac = new Mac(socket, hello.optString("name", "Mac"));
+            Mac old = macs.put(id, mac);
+            if (old != null) close(old.socket);
+            showConnection();
+            mac.write(state());
+            while (true) {
+                String ask = new JSONObject(readLine(input)).optString("ask");
+                if (ask.equals("debugging")) handler.post(() -> Debugging.turnOn(this));
+                else mac.write(state()); // also for what only a newer Paranza knows
+            }
+        } catch (IOException | JSONException e) {
+            Log.i(TAG, "connection ended: " + e.getMessage());
+        } finally {
+            close(socket);
+            if (mac != null && macs.remove(id, mac)) showConnection();
+        }
+    }
+
+    private static String readLine(InputStream input) throws IOException {
+        ByteArrayOutputStream line = new ByteArrayOutputStream();
+        for (int b; (b = input.read()) != '\n'; line.write(b)) {
+            if (b < 0) throw new IOException("closed");
+            if (line.size() == LONGEST) throw new IOException("too long");
+        }
+        return new String(line.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private JSONObject state() throws JSONException {
+        return new JSONObject().put("version", version())
+            .put("debugging", Debugging.isOn(this)).put("restarted", Debugging.isOffSinceBoot(this));
+    }
+
+    private long version() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private void tellState() {
+        for (Mac mac : macs.values()) workers.execute(() -> {
+            try { mac.write(state()); } catch (IOException | JSONException e) { close(mac.socket); }
+        });
+    }
+
+    private void showConnection() {
+        handler.post(() -> {
+            connectedTo = macs.isEmpty() ? null : macs.values().iterator().next().name;
+            getSystemService(NotificationManager.class).notify(1, notification());
+            if (onChange != null) onChange.run();
+        });
+    }
+
+    private static void close(java.io.Closeable socket) {
+        try { if (socket != null) socket.close(); } catch (IOException e) { /* closed anyway */ }
+    }
+}

@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         ]
         Phones.shared.open = { [self] in open($0) }
         Phones.shared.start()
+        CompanionLink.shared.start()
         dropped = Phones.shared.objectWillChange.receive(on: DispatchQueue.main).sink { [self] _ in dropNotice.update(over: window) }
         NSApp.activate()
         // Often the phone is already there: then the home would only flash
@@ -133,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             Phones.shared.notice = nil
             UserDefaults.standard.set(device.phoneID, forKey: "lastPhone")
             view.asleep = false
+            view.searching = false
             window.title = "Connecting…"
             connect()
         }
@@ -172,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     guard session == self.session, !stopping else { return false }
                     self.phone = phone
                     lastSerial = phone.serial
+                    view.searching = false
                     phone.keepAwake(view.inUse)
                     window.title = phone.name
                     phone.watchKeyboard()
@@ -196,8 +199,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         self.captureAudio()
                     }
                     DispatchQueue.global().async { // the picture must not wait for the answer
-                        guard Companion.offers, Companion.isMissing(serial: phone.serial) else { return }
-                        DispatchQueue.main.async { if self.phone === phone { self.offerCompanion(target, name: phone.name) } }
+                        guard let state = Companion.state(serial: phone.serial) else { return }
+                        DispatchQueue.main.async {
+                            guard self.phone === phone else { return }
+                            if state == .ready {
+                                CompanionLink.shared.pair(target.phoneID, serial: phone.serial)
+                            } else if Companion.offers {
+                                self.offerCompanion(state, target, name: phone.name)
+                            }
+                        }
                     }
                     readVideo(from: phone, meter)
                     meter?.stop()
@@ -211,9 +221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
-    @MainActor private func offerCompanion(_ device: Device, name: String) {
+    @MainActor private func offerCompanion(_ state: Companion.State, _ device: Device, name: String) {
         guard window.attachedSheet == nil, offered.insert(device.phoneID).inserted else { return }
-        Companion.offer(over: window, phone: name) { Phones.shared.send([Companion.file], to: device) }
+        Companion.offer(state, over: window, phone: name) { Phones.shared.send([Companion.file], to: device) }
     }
 
     private func captureAudio() {
@@ -361,6 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         clipboard.stop()
         captureAudio()
         view.asleep = lastSerial != nil // the mascot waits with the user, over an old picture
+        view.searching = true
         // Android turns off Wireless debugging when it changes network, or restarts
         window.title = lost ? "Reconnecting…" : "Is Wireless debugging on?"
         titleBar.pinned = true

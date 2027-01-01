@@ -47,6 +47,7 @@ cat > "$app/Info.plist" <<PLIST
     <array>
         <string>_adb-tls-connect._tcp</string>
         <string>_adb-tls-pairing._tcp</string>
+        <string>_paranza._tcp</string>
     </array>
 </dict>
 </plist>

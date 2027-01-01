@@ -1,19 +1,27 @@
 import AppKit
 
 /// An 8-bit octopus. It covers the video while the phone sleeps: it dozes, then wakes up and waves.
-/// With a pose, it tells in a notice what is happening.
+/// With a pose, it tells what is happening: in a notice, or that Paranza is looking for the phone.
 final class MascotLayer: CALayer {
-    enum Pose: CaseIterable { case ready, carrying, pointing, cheering, fainted }
+    enum Pose: CaseIterable { case ready, carrying, pointing, cheering, fainted, searching }
 
     private static let color = CGColor(red: 1, green: 0.54, blue: 0.4, alpha: 1)
     private static let colors: [Character: CGColor] = [
         "#": color, "o": CGColor(red: 0.85, green: 0.63, blue: 0.4, alpha: 1), "-": CGColor(red: 0.95, green: 0.87, blue: 0.7, alpha: 1),
+        "=": CGColor(red: 0.55, green: 0.6, blue: 0.68, alpha: 1), "~": CGColor(red: 0.8, green: 0.92, blue: 1, alpha: 1),
     ]
     private static let columns = 22
     private static let rows = 18
 
     private let sprite = CALayer()
-    private var pose: Pose?
+    var pose: Pose? {
+        didSet {
+            guard pose != oldValue else { return }
+            sprite.contents = images[0]
+            setNeedsLayout()
+            if sprite.animation(forKey: "mascot") != nil { start() }
+        }
+    }
     private var images: [CGImage] { pose.flatMap { Self.poses[$0] } ?? Self.frames }
 
     override init() {
@@ -36,7 +44,7 @@ final class MascotLayer: CALayer {
     override func layoutSublayers() {
         // Whole pixels only, so that they all have the same size
         let (columns, rows) = (CGFloat(images[0].width), CGFloat(images[0].height))
-        let scale = max(1, (bounds.width * (pose == nil ? 0.5 : 1) / columns).rounded(.down))
+        let scale = max(1, (bounds.width * (pose == nil || pose == .searching ? 0.5 : 1) / columns).rounded(.down))
         let size = CGSize(width: columns * scale, height: rows * scale)
         sprite.frame = CGRect(
             x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
@@ -56,7 +64,7 @@ final class MascotLayer: CALayer {
 
     func stop() { sprite.removeAllAnimations() }
 
-    // MARK: Drawing. "#" is lit, "." is dark, "o" and "-" are the parcel, a space leaves what is behind
+    // MARK: Drawing. "#" is lit, "." is dark, "o" and "-" are the parcel, "=" and "~" the lens, a space leaves what is behind
 
     private typealias Part = (lines: [String], left: Int, top: Int)
 
@@ -81,6 +89,13 @@ final class MascotLayer: CALayer {
     private static let crossedEyes = [". .  . .", " .    . ", ". .  . ."]
     private static let loweredArm = ["##  ", "####", "  ##", "  ##", "  ##"]
     private static let parcel = ["oooo--oooo", "oooo--oooo", "oooo--oooo", "oooooooooo"]
+    /// Over an eye, which looks bigger through it
+    private static let lensOnEye = [
+        "  ===   ", " =~~~=  ", "=~...~= ", "=~...~= ", "=~...~= ", " =~~~=  ", "  ===oo ", "      oo", "     ###",
+    ]
+    private static let lensAway = [
+        "    ===  ", "   =~~~= ", "  =~~~~~=", "  =~~~~~=", "  =~~~~~=", "   =~~~= ", "  oo===  ", " oo      ", "###      ",
+    ]
     private static let smallZ = ["###", " # ", "###"]
     private static let bigZ = ["####", "  # ", " #  ", "####"]
 
@@ -104,7 +119,7 @@ final class MascotLayer: CALayer {
 
     /// The first image of each is also the one which stays still
     static let poses = Dictionary(uniqueKeysWithValues: Pose.allCases.map { pose in
-        (pose, (0..<(pose == .cheering ? 8 : pose == .fainted ? 6 : 2)).map { image(parts(of: pose, step: $0), columns: 24, rows: 20) })
+        (pose, (0..<(pose == .cheering || pose == .searching ? 8 : pose == .fainted ? 6 : 2)).map { image(parts(of: pose, step: $0), columns: 24, rows: 20) })
     })
 
     private static func parts(of pose: Pose, step: Int) -> [Part] {
@@ -127,6 +142,9 @@ final class MascotLayer: CALayer {
         case .fainted:
             let breath = step / 3
             return [(legs[0], 5, 15), (head, 5, 6 + breath), (crossedEyes, 8, 10 + breath)]
+        case .searching:
+            if step < 4 { return [(head, 1, 5), (legs[odd], 1, 14), (openEyes, 4, 8), (lensOnEye, 8, 6)] }
+            return [(head, 1, 5), (legs[0], 1, 14), (openEyes, 5, 8 - odd), (["##"], 14, 13), (lensAway, 15, 5 - odd)]
         }
     }
 

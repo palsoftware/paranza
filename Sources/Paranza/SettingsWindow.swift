@@ -83,6 +83,7 @@ private struct GeneralPane: View {
     @AppStorage(ClipboardSync.enabledKey) private var clipboard = true
     @AppStorage(Companion.offerKey) private var companion = true
     @ObservedObject private var phones = Phones.shared
+    @ObservedObject private var link = CompanionLink.shared
     @State private var clipboardBlocked = ClipboardSync.blocked
 
     var body: some View {
@@ -94,10 +95,13 @@ private struct GeneralPane: View {
             }
             Section {
                 Toggle("Offer to install Paranza Companion", isOn: $companion)
-                LabeledContent("Paranza Companion") {
+                LabeledContent {
                     Button("Install") { NSApp.sendAction(#selector(AppDelegate.installCompanion), to: nil, from: nil) }
                         .disabled(phones.current == nil)
                         .accessibilityLabel("Install Paranza Companion")
+                } label: {
+                    Text("Paranza Companion")
+                    Text(link.states.isEmpty ? "Not connected" : "Connected")
                 }
             }
             Section {

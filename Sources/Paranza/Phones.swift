@@ -194,6 +194,12 @@ final class Phones: ObservableObject {
         }
     }
 
+    /// Paranza would connect this phone again, if only its Wireless debugging were on
+    func misses(_ phoneID: String) -> Bool {
+        func same(_ id: String) -> Bool { id.hasPrefix("adb-\(phoneID)-") }
+        return reconnects && known.contains(where: same) && !suspended.contains(where: same) && !online.contains { $0.phoneID == phoneID }
+    }
+
     /// Until the user connects it again
     func disconnect(_ device: Device) {
         let same = all.filter { $0.wireless && $0.phoneID == device.phoneID }
@@ -411,7 +417,10 @@ final class Phones: ObservableObject {
             if app {
                 _ = try? await Self.ask(phone + ["shell", "input keyevent WAKEUP"]) // or nobody sees what it asks
                 result = try await Self.ask(phone + ["install", "-r", file.path], timeout: nil)
-                if result.done, file == Companion.file { result = try await Self.ask(Companion.allow(serial: device.id)) }
+                if result.done, file == Companion.file {
+                    result = try await Self.ask(Companion.allow(serial: device.id))
+                    if result.done { CompanionLink.shared.pair(phoneID, serial: device.id) }
+                }
                 if result.done {
                     installed += 1
                     await Task.detached { try? Arrival.tellInstalled(device: device.id) }.value // before the next one

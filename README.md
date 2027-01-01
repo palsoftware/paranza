@@ -29,7 +29,7 @@ catch. Here they are your phone and your Mac.
   phone. The speaker in the bar turns it off, to leave the sound on the phone. It needs Android 11
 - Paranza Companion is the app for the phone. Paranza offers to install it, and it is in the File menu and the
   settings too
-- When the connection drops, Paranza looks for the phone until it is back; the mascot waits with you
+- When the connection drops, Paranza looks for the phone until it is back; the mascot searches too, with a magnifying glass
 - Click to tap, click and drag to swipe, right-click to go back
 - Fast and long swipes are shortcuts; the others turn pages, scroll lists and drag. Choose how fast
   and how long in the settings
@@ -111,6 +111,16 @@ To build it somewhere else, pass the folder: `./make_app.sh ~/Desktop`.
 Run the self-test with `Paranza.app/Contents/MacOS/Paranza --self-test`, and add
 `--stats` instead to print the frame rate and the buffer.
 
+## Paranza Companion on the phone
+
+Paranza installs it for you. To get it by hand, scan this with an Android 11 phone or newer, or open
+[the APK](https://github.com/palsoftware/paranza/raw/main/Resources/companion.apk) there:
+
+<img src="docs/companion-qr.png" width="200" alt="QR code to download Paranza Companion, the same link as above">
+
+Open the downloaded file, and allow your browser to install apps if Android asks. Then connect the phone to
+Paranza and answer Yes when it offers the Companion: only the Mac can give it the permission it needs to work.
+
 ## Testing on a phone
 
 `playground/` is a small Android app to try Paranza without touching your own apps. It needs
@@ -152,6 +162,7 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `Files.swift` | Files dropped on a window, and their names on the phone |
 | `Arrival.swift` | The notification on the phone about what has arrived |
 | `Companion.swift` | Offers the companion app for the phone |
+| `CompanionLink.swift` | Talks with the companion over the Wi-Fi, without adb |
 | `Phones.swift` | Which phones there are; pairs them, connects them again, sends them files |
 | `Device.swift` | The phones as adb sees them |
 | `Wireless.swift` | Finds the phones on the Wi-Fi network |
@@ -169,7 +180,7 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `Swipe.swift` | Turns two fingers on the trackpad into touches |
 | `Sound.swift` | Plays the sound of the phone |
 | `PhoneView.swift` | Video layer, mouse, trackpad and keyboard |
-| `Mascot.swift` | The octopus shown while the phone sleeps, and in the notices over the phone |
+| `Mascot.swift` | The octopus shown while the phone sleeps or cannot be found, and in the notices over the phone |
 | `Placement.swift` | Size and position of the window |
 | `Turn.swift` | The phone which turns when it is rotated |
 | `SelfTest.swift` | The self-test |
@@ -184,6 +195,14 @@ its own shell and deletes. That is why Android may call the sender "Shell". Its 
 The companion is `Resources/companion.apk`. adb installs it and gives it one permission, to change the protected
 settings of Android. Its source is in `companion/`: build it again with
 `companion/build.sh`, which needs the Android SDK and a JDK. Remove it like any other app.
+After a change, raise `Companion.version`: Paranza then offers the update.
+
+Paranza and the companion talk directly over the Wi-Fi, with TLS. They get to trust each other through adb: Paranza
+learns the certificate of the phone, and gets a secret which the phone asks for at each connection. The Mac keeps it in
+`~/Library/Application Support/local.paranza/companions.json`. When the phone restarts, Android turns Wireless debugging
+off: the companion starts by itself, also before the phone is unlocked, and turns it on again when your Mac asks. It
+does not when you turned it off yourself. While it runs, the phone shows a notification.
+
 It is signed with a key which is not in the repository, `~/.paranza/companion.keystore` or `PARANZA_KEY`. Without it
 the script uses the debug key of your Mac: Android then asks to remove the other Companion first.
 

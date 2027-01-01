@@ -174,7 +174,7 @@ struct HomeView: View {
         }
         return Section {
             VStack(spacing: 8) {
-                Mascot().frame(width: 176, height: 78).accessibilityHidden(true)
+                Mascot(pose: asks ? nil : .searching).frame(width: 192, height: 80).id(asks).accessibilityHidden(true)
                 Text(asks ? "The Phone Is Asking for You" : "Waiting for a Phone").font(.title2.bold())
                 Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button { phones.pairing = .qr } label: { Label("Pair with a QR Code", systemImage: "qrcode") }

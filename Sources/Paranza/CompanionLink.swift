@@ -1,0 +1,211 @@
+import CryptoKit
+import Foundation
+import Network
+
+/// Talks with the companions over the Wi-Fi, without adb: see Link.java. After a restart of the phone,
+/// Wireless debugging is off and adb cannot reach it: the companion turns it on again.
+@MainActor
+final class CompanionLink: ObservableObject {
+    static let shared = CompanionLink()
+
+    struct Pair: Codable, Equatable {
+        let phoneID: String
+        let id: String // how the phone calls itself on the network
+        let certificate: String // its SHA-256: nobody else can answer in its place
+        let secret: String // the phone accepts this Mac because of it
+
+        /// The answer of Pairing.java: Result: Bundle[{certificate=…, id=…, secret=…}]
+        init?(phoneID: String, answer: String) {
+            func value(_ key: String, _ length: Int) -> String? {
+                guard let start = answer.range(of: key + "=")?.upperBound else { return nil }
+                let value = answer[start...].prefix { $0.isHexDigit }
+                return value.count == length ? String(value) : nil
+            }
+            guard let id = value("id", 16), let certificate = value("certificate", 64), let secret = value("secret", 64) else { return nil }
+            (self.phoneID, self.id, self.certificate, self.secret) = (phoneID, id, certificate, secret)
+        }
+    }
+
+    struct State: Codable, Equatable {
+        let version: Int
+        let debugging: Bool
+        let restarted: Bool // off because of a restart, not because of the user
+    }
+
+    private struct Store: Codable {
+        var mac = UUID().uuidString
+        var pairs: [Pair] = []
+    }
+
+    /// By phoneID, only the ones connected now
+    @Published private(set) var states: [String: State] = [:]
+
+    private var store = Store()
+    private var browser: NWBrowser?
+    private var services: [String: NWEndpoint] = [:] // by id of the phone
+    private var talks: [String: Talk] = [:]
+    private var retries: [String: Task<Void, Never>] = [:]
+
+    @MainActor private final class Talk {
+        let connection: NWConnection
+        var received = Data()
+        var answered = true
+        var watch: Task<Void, Never>?
+        init(_ connection: NWConnection) { self.connection = connection }
+    }
+
+    // Beside the keys of adb, which can do much more, a file only for the user is enough. In the keychain,
+    // macOS would ask the password after each build: the app has no certificate of a developer.
+    private static let file = URL.applicationSupportDirectory
+        .appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.paranza").appendingPathComponent("companions.json")
+
+    private func save() throws {
+        let folder = Self.file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(store).write(to: Self.file, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.file.path)
+    }
+
+    func start() {
+        if let data = try? Data(contentsOf: Self.file), let saved = try? JSONDecoder().decode(Store.self, from: data) { store = saved }
+        browse()
+    }
+
+    private func browse() {
+        let browser = NWBrowser(for: .bonjour(type: "_paranza._tcp", domain: "local."), using: NWParameters())
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
+            MainActor.assumeIsolated {
+                guard case .failed = state, let self, self.browser === browser else { return }
+                browser?.cancel()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.browse() }
+            }
+        }
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.services = [:]
+                for result in results {
+                    // Android adds " (2)" when the network still remembers the one before the restart
+                    if case let .service(name, _, _, _) = result.endpoint { self.services[String(name.prefix(16))] = result.endpoint }
+                }
+                self.connectAll()
+            }
+        }
+        browser.start(queue: .main)
+        self.browser = browser
+    }
+
+    /// When adb has just reached the phone. Each time, because the app may have been removed meanwhile.
+    func pair(_ phoneID: String, serial: String) {
+        guard states[phoneID] == nil else { return }
+        let mac = store.mac
+        DispatchQueue.global().async {
+            guard let answer = try? Adb.ask(["-s", serial, "shell", Companion.pairing(mac: mac)]),
+                let pair = Pair(phoneID: phoneID, answer: answer.text) else { return NSLog("The companion did not pair") }
+            _ = try? Adb.ask(["-s", serial, "shell", Companion.startLink])
+            DispatchQueue.main.async { self.add(pair) }
+        }
+    }
+
+    private func add(_ pair: Pair) {
+        store.pairs.removeAll { $0.phoneID == pair.phoneID || $0.id == pair.id }
+        store.pairs.append(pair)
+        do { try save() } catch { NSLog("The companion is not remembered: \(error.localizedDescription)") }
+        end(pair.id)
+        connectAll()
+    }
+
+    private func connectAll() { for pair in store.pairs { connect(pair) } }
+
+    private func connect(_ pair: Pair) {
+        guard talks[pair.id] == nil, let service = services[pair.id] else { return }
+        retries.removeValue(forKey: pair.id)?.cancel()
+        let connection = NWConnection(to: service, using: Self.parameters(certificate: pair.certificate))
+        let talk = Talk(connection)
+        talks[pair.id] = talk
+        connection.stateUpdateHandler = { [weak self, weak talk] state in
+            MainActor.assumeIsolated {
+                guard let self, let talk, self.talks[pair.id] === talk else { return }
+                switch state {
+                case .ready:
+                    self.send(["mac": self.store.mac, "secret": pair.secret, "name": Host.current().localizedName ?? "Mac"], talk)
+                    self.receive(pair, talk)
+                case .failed, .cancelled: self.lost(pair)
+                default: break
+                }
+            }
+        }
+        // It also gives up on a connection which never gets ready
+        talk.watch = Task { [weak self, weak talk] in
+            talk?.answered = false
+            try? await Task.sleep(for: .seconds(15))
+            while !Task.isCancelled, let self, let talk {
+                guard talk.answered else { return self.lost(pair) }
+                talk.answered = false
+                self.send(["ask": "state"], talk)
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
+        connection.start(queue: .main)
+    }
+
+    nonisolated static func parameters(certificate: String) -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv13)
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, trust, answer in
+            let chain = SecTrustCopyCertificateChain(sec_trust_copy_ref(trust).takeRetainedValue()) as? [SecCertificate]
+            answer(chain?.first.map { Self.hash(SecCertificateCopyData($0) as Data) } == certificate)
+        }, .main)
+        return NWParameters(tls: tls)
+    }
+
+    nonisolated static func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+
+    private func send(_ message: [String: String], _ talk: Talk) {
+        guard let data = try? JSONEncoder().encode(message) else { return }
+        talk.connection.send(content: data + [0x0A], completion: .contentProcessed { _ in }) // an error ends the connection
+    }
+
+    private func receive(_ pair: Pair, _ talk: Talk) {
+        talk.connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self, weak talk] data, _, ended, error in
+            MainActor.assumeIsolated {
+                guard let self, let talk, self.talks[pair.id] === talk else { return }
+                talk.received += data ?? Data()
+                for line in Self.lines(&talk.received) {
+                    guard let state = try? JSONDecoder().decode(State.self, from: line) else { continue }
+                    talk.answered = true
+                    if self.states[pair.phoneID] != state { self.states[pair.phoneID] = state }
+                    if !state.debugging, state.restarted, Phones.shared.misses(pair.phoneID) { self.send(["ask": "debugging"], talk) }
+                }
+                if ended || error != nil || talk.received.count > 4096 { self.lost(pair) } else { self.receive(pair, talk) }
+            }
+        }
+    }
+
+    /// Takes the whole lines, and leaves the rest
+    nonisolated static func lines(_ data: inout Data) -> [Data] {
+        var lines: [Data] = []
+        while let end = data.firstIndex(of: 0x0A) {
+            lines.append(Data(data[..<end]))
+            data = Data(data[(end + 1)...])
+        }
+        return lines
+    }
+
+    private func end(_ id: String) {
+        guard let talk = talks.removeValue(forKey: id) else { return }
+        talk.watch?.cancel()
+        talk.connection.cancel()
+    }
+
+    private func lost(_ pair: Pair) {
+        end(pair.id)
+        states[pair.phoneID] = nil
+        retries[pair.id]?.cancel()
+        retries[pair.id] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            // Not the old one: the phone may have been paired again
+            if !Task.isCancelled, let self, self.store.pairs.contains(pair) { self.connect(pair) }
+        }
+    }
+}

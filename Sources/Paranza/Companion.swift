@@ -2,6 +2,7 @@ import AppKit
 
 /// The app of Paranza for the phone: see companion/
 enum Companion {
+    static let version = 2 // raise it with every change, and build the app again: companion/build.sh reads it
     static let offerKey = "offerCompanion"
     static let file = Bundle.main.resourceURL!.appendingPathComponent("companion.apk")
     private static let package = "it.palsoftware.paranza"
@@ -9,27 +10,39 @@ enum Companion {
 
     static var offers: Bool { UserDefaults.standard.object(forKey: offerKey) as? Bool ?? true }
 
-    /// Blocking. Without its permission the app can do nothing: then it counts as missing.
-    static func isMissing(serial: String) -> Bool {
-        let question = "getprop ro.build.version.sdk; dumpsys package \(package) | grep '\(permission): granted=true'; echo ."
-        guard let answer = try? Adb.ask(["-s", serial, "shell", question]), answer.done else { return false }
-        return isMissing(answer.text)
+    enum State { case missing, old, ready }
+
+    /// Blocking. Nil when the phone does not answer, or is too old for it.
+    static func state(serial: String) -> State? {
+        let question = "getprop ro.build.version.sdk; dumpsys package \(package) | grep -E 'versionCode=|\(permission): granted=true'; echo ."
+        guard let answer = try? Adb.ask(["-s", serial, "shell", question]), answer.done else { return nil }
+        return state(answer.text)
     }
 
-    static func isMissing(_ answer: String) -> Bool {
+    /// Without its permission the app can do nothing: then it counts as missing
+    static func state(_ answer: String) -> State? {
         let lines = answer.split(whereSeparator: \.isNewline)
         // Wireless debugging needs Android 11
-        guard lines.last == ".", let sdk = lines.first.flatMap({ Int($0) }), sdk >= 30 else { return false }
-        return lines.count == 2
+        guard lines.last == ".", let sdk = lines.first.flatMap({ Int($0) }), sdk >= 30 else { return nil }
+        guard lines.contains(where: { $0.contains(permission) }) else { return .missing }
+        let installed = lines.lazy.compactMap { $0.firstMatch(of: #/versionCode=(\d+)/#).flatMap { Int($0.1) } }.first ?? 0
+        return installed < version ? .old : .ready
     }
 
-    /// Only adb can give it: Android never asks the user
-    static func allow(serial: String) -> [String] { ["-s", serial, "shell", "pm", "grant", package, permission] }
+    /// Only adb can give the first one: Android never asks the user. The other one, which only newer phones
+    /// have, lets Android show that the app is running.
+    static func allow(serial: String) -> [String] {
+        ["-s", serial, "shell", "pm grant \(package) android.permission.POST_NOTIFICATIONS 2>/dev/null; pm grant \(package) \(permission)"]
+    }
+
+    // For the shell of the phone
+    static func pairing(mac: String) -> String { "content call --uri content://\(package) --method pair --arg \(mac)" }
+    static let startLink = "am start-foreground-service -n \(package)/.Link"
 
     /// A sheet, so the phone goes on behind it
-    @MainActor static func offer(over window: NSWindow, phone: String, install: @escaping () -> Void) {
+    @MainActor static func offer(_ state: State, over window: NSWindow, phone: String, install: @escaping () -> Void) {
         let alert = NSAlert()
-        alert.messageText = "Do you want to install Paranza Companion on \(phone)?"
+        alert.messageText = "Do you want to \(state == .old ? "update" : "install") Paranza Companion on \(phone)?"
         alert.informativeText = "Keep the phone at hand: it may ask you to confirm, only for a few seconds."
         alert.addButton(withTitle: "Yes")
         alert.addButton(withTitle: "No").keyEquivalent = "\u{1b}"

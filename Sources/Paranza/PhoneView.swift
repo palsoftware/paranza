@@ -34,6 +34,8 @@ final class PhoneView: NSView, NSTextInputClient {
             setAccessibilityLabel(asleep ? "Wake the phone" : nil)
         }
     }
+    /// The connection dropped: the mascot looks for the phone instead of sleeping
+    var searching = false { didSet { mascot.pose = searching ? .searching : nil } }
     private let mascot = MascotLayer()
     private let fingertip = FingertipWindow()
     private let marker = TouchMarkerLayer()
