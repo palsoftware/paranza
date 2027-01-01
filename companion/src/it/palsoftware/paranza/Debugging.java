@@ -8,6 +8,7 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
@@ -18,8 +19,8 @@ final class Debugging {
     private static final int PAUSE = 3000, TIMES = 5;
     private static final Handler handler = new Handler(Looper.getMainLooper());
     private static volatile boolean busy;
-    private static boolean byButton; // turned off in this app
-    private static long offAt, lostAt; // ms since the phone started
+    private static PowerManager.WakeLock awake; // or with the screen off the pauses last a minute and more
+    private static final Blame blame = new Blame();
 
     private Debugging() {}
 
@@ -41,26 +42,18 @@ final class Debugging {
 
     /** Off because the phone restarted or lost its Wi-Fi, and not because the user turned it off */
     static boolean isOffByItself(Context context) {
-        return !isOn(context) && Pairing.store(context).getInt("seenOn", -1) != boot(context);
+        return Blame.offByItself(isOn(context), Pairing.store(context).getInt("seenOn", -1), boot(context));
     }
 
     private static void forget(Context context) { Pairing.store(context).edit().remove("seenOn").apply(); }
 
     /** The setting has changed */
     static void changed(Context context) {
-        if (isOn(context)) return;
-        offAt = SystemClock.elapsedRealtime();
-        blameWifi(context);
+        if (blame.changed(isOn(context), SystemClock.elapsedRealtime())) forget(context);
     }
 
     static void wifiLost(Context context) {
-        lostAt = SystemClock.elapsedRealtime();
-        blameWifi(context);
-    }
-
-    /** Android turns it off some seconds before or after it tells that the Wi-Fi is lost */
-    private static void blameWifi(Context context) {
-        if (!byButton && Math.abs(offAt - lostAt) < 10_000) forget(context);
+        if (blame.wifiLost(SystemClock.elapsedRealtime())) forget(context);
     }
 
     static boolean hasWifi(Context context) {
@@ -83,7 +76,12 @@ final class Debugging {
     static void turnOn(Context context) {
         if (busy || !isAllowed(context)) return;
         busy = true;
-        byButton = false;
+        if (awake == null) {
+            awake = context.getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "paranza:debugging");
+            awake.setReferenceCounted(false);
+        }
+        awake.acquire(150_000); // ms, more than all the attempts
+        blame.button(true);
         forget(context); // if there is no Wi-Fi now, Paranza asks again when there is
         turnOn(context.getApplicationContext(), 60, false);
     }
@@ -99,8 +97,7 @@ final class Debugging {
         } else if (seconds > 0) {
             handler.postDelayed(() -> turnOn(context, seconds - 1, wifi), 1000);
         } else {
-            busy = false;
-            if (Link.onChange != null) Link.onChange.run();
+            end();
         }
     }
 
@@ -109,8 +106,7 @@ final class Debugging {
         handler.post(() -> {
             if (!busy || !isOn(context)) return;
             handler.removeCallbacksAndMessages(null);
-            busy = false;
-            if (Link.onChange != null) Link.onChange.run();
+            end();
         });
     }
 
@@ -118,8 +114,8 @@ final class Debugging {
     static void turnOff(Context context) {
         if (!isAllowed(context)) return;
         handler.removeCallbacksAndMessages(null); // it may be about to turn it on
-        busy = false;
-        byButton = true;
+        end();
+        blame.button(false);
         remember(context); // then Paranza leaves it off
         write(context, false);
     }
@@ -128,8 +124,7 @@ final class Debugging {
     private static void insist(Context context, int times) {
         handler.postDelayed(() -> {
             if (times == 0 || times < TIMES && Link.connectedTo == null) {
-                busy = false;
-                if (Link.onChange != null) Link.onChange.run();
+                end();
                 return;
             }
             write(context, false);
@@ -138,6 +133,12 @@ final class Debugging {
                 insist(context, times - 1);
             }, PAUSE);
         }, 3 * PAUSE);
+    }
+
+    private static void end() {
+        busy = false;
+        if (awake != null) awake.release();
+        if (Link.onChange != null) Link.onChange.run();
     }
 
     private static void write(Context context, boolean on) {

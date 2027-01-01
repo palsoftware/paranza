@@ -32,16 +32,17 @@ final class HomeWindow: DropWindow {
 
 struct HomeView: View {
     @ObservedObject private var phones = Phones.shared
+    @ObservedObject private var link = CompanionLink.shared // a part of the states
 
     var body: some View {
         Form {
             if let device = phones.current {
                 phone(device)
                 notice
-                if phones.online.count > 1 || !phones.available.isEmpty { others(device) }
+                if phones.online.count > 1 || !phones.around.isEmpty { others(device) }
                 files
-            } else if !phones.available.isEmpty, phones.problem == nil, !asks {
-                available
+            } else if !phones.around.isEmpty, phones.problem == nil, !phones.denied, !asks {
+                around
                 notice
             } else {
                 waiting
@@ -61,7 +62,9 @@ struct HomeView: View {
     }
 
     @ViewBuilder private var notice: some View {
-        if let notice = phones.notice { Section { NoticeRow(notice: notice) } }
+        // The state already tells why a phone does not connect
+        let explained = phones.around.contains { !phones.state($0).mayConnect && phones.state($0) != .ready }
+        if let notice = phones.notice, notice.level != .error || !explained { Section { NoticeRow(notice: notice) } }
     }
 
     // MARK: With a phone
@@ -112,11 +115,12 @@ struct HomeView: View {
                     Button("Select") { phones.chosen = other.id }.accessibilityLabel("Select \(other.name)")
                 }
             }
-            ForEach(phones.available) { endpoint in
+            ForEach(phones.around, id: \.self) { phoneID in
+                let state = phones.state(phoneID)
                 HStack {
-                    IconRow(icon: "smartphone", title: phones.name(endpoint), detail: Self.ready, color: .secondary)
+                    IconRow(icon: "smartphone", title: phones.name(phoneID: phoneID), detail: Self.detail(state), color: .secondary)
                     Spacer()
-                    connect(endpoint)
+                    PhoneStateButton(phoneID: phoneID, state: state)
                 }
             }
         }
@@ -143,23 +147,34 @@ struct HomeView: View {
 
     // MARK: Without a phone
 
-    private static let ready = "Available over Wi-Fi"
     private var asks: Bool { phones.devices.contains { $0.state == .unauthorized } }
 
-    private var available: some View {
+    private var around: some View {
         Section {
-            ForEach(phones.available) { endpoint in
-                row(phones.name(endpoint), Self.ready, .secondary) {
-                    connect(endpoint).buttonStyle(.borderedProminent)
-                        .keyboardShortcut(endpoint == phones.available.first ? .defaultAction : nil)
+            ForEach(phones.around, id: \.self) { phoneID in
+                let state = phones.state(phoneID)
+                if case .unpaired = state, phones.opened != phoneID { // or the code is in its window
+                    VStack(spacing: 14) {
+                        Text(phones.name(phoneID: phoneID)).font(.title2.bold())
+                        PhoneStateView(phoneID: phoneID, state: state)
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 8)
+                } else {
+                    row(phones.name(phoneID: phoneID), Self.detail(state), .secondary) {
+                        PhoneStateButton(phoneID: phoneID, state: state).buttonStyle(.borderedProminent)
+                            .keyboardShortcut(phoneID == phones.around.first ? .defaultAction : nil)
+                    }
                 }
             }
         }
     }
 
-    private func connect(_ endpoint: WirelessEndpoint) -> some View {
-        Button("Connect") { phones.connect(endpoint) }
-            .disabled(phones.busy).accessibilityLabel("Connect \(phones.name(endpoint))")
+    private static func detail(_ state: PhoneState) -> String {
+        switch state {
+        case .ready: "Available over Wi-Fi"
+        case .connecting: "Connecting…"
+        default: state.title
+        }
     }
 
     private var waiting: some View {

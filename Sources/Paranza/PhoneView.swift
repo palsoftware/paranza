@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import SwiftUI
 
 /// Shows the phone screen and turns mouse, trackpad and keyboard events into messages
 final class PhoneView: NSView, NSTextInputClient {
@@ -36,6 +37,27 @@ final class PhoneView: NSView, NSTextInputClient {
     }
     /// The connection dropped: the mascot looks for the phone instead of sleeping
     var searching = false { didSet { mascot.pose = searching ? .searching : nil } }
+    /// What is missing to see the phone, over the mascot
+    func show(_ state: PhoneState?, of phoneID: String) {
+        let state = state.flatMap { PhoneStateView.explains($0) ? $0 : nil }
+        guard state != shown else { return }
+        shown = state
+        if let explanation {
+            explanation.removeFromSuperview()
+            self.explanation = nil
+            window?.makeFirstResponder(self) // the keys go to the phone again
+        }
+        guard let state else { return }
+        let content = PhoneStateView(phoneID: phoneID, state: state).environment(\.colorScheme, .dark)
+        let view = NSHostingView(rootView: content.frame(maxWidth: .infinity, maxHeight: .infinity).background(.black))
+        view.sizingOptions = [] // the window keeps its size
+        view.frame = bounds
+        view.autoresizingMask = [.width, .height]
+        addSubview(view)
+        explanation = view
+    }
+    private var shown: PhoneState?
+    private var explanation: NSView?
     private let mascot = MascotLayer()
     private let fingertip = FingertipWindow()
     private let marker = TouchMarkerLayer()

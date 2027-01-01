@@ -30,6 +30,7 @@ final class CompanionLink: ObservableObject {
         let version: Int
         let debugging: Bool
         let restarted: Bool // off because of a restart or of the Wi-Fi, not because of the user
+        var developer: Bool? // the developer options are on. Nil from an older companion
     }
 
     private struct Store: Codable {
@@ -53,6 +54,7 @@ final class CompanionLink: ObservableObject {
         let connection: NWConnection
         var received = Data()
         var answered = true
+        var unmuted = false // once, until adb reaches the phone
         var watch: Task<Void, Never>?
         init(_ connection: NWConnection) { self.connection = connection }
     }
@@ -108,7 +110,7 @@ final class CompanionLink: ObservableObject {
             // First too: when the app was open while it was installed, HyperOS starts it again only for this
             _ = try? Adb.ask(["-s", serial, "shell", Companion.startLink])
             guard let answer = try? Adb.ask(["-s", serial, "shell", Companion.pairing(mac: mac)]),
-                let pair = Pair(phoneID: phoneID, answer: answer.text) else { return NSLog("The companion did not pair") }
+                let pair = Pair(phoneID: phoneID, answer: answer.text) else { return DispatchQueue.main.async { DebugLog.shared.add("The companion did not pair") } }
             _ = try? Adb.ask(["-s", serial, "shell", Companion.startLink])
             DispatchQueue.main.async { self.add(pair) }
         }
@@ -127,22 +129,42 @@ final class CompanionLink: ObservableObject {
         }
     }
 
+    /// Asks the companion to turn Wireless debugging on
+    func turnOn(_ phoneID: String) {
+        for pair in store.pairs where pair.phoneID == phoneID {
+            guard let talk = talks[pair.id] else { continue }
+            send(["ask": "debugging"], talk)
+            DebugLog.shared.add("The companion is asked to turn Wireless debugging on")
+            Phones.shared.isWaking(phoneID)
+        }
+    }
+
+    /// The companion shows a notification which opens the settings where to pair
+    func askToPair(_ phoneID: String) {
+        for pair in store.pairs where pair.phoneID == phoneID { if let talk = talks[pair.id] { send(["ask": "pair"], talk) } }
+    }
+
     /// Wireless debugging works: the companion can stop trying
     func reached(_ phoneID: String) {
         for pair in store.pairs where pair.phoneID == phoneID && states[phoneID] != nil {
-            if let talk = talks[pair.id] { send(["ask": "reached"], talk) }
+            guard let talk = talks[pair.id] else { continue }
+            talk.unmuted = false
+            send(["ask": "reached"], talk)
         }
     }
 
     /// adb has just lost the phone: this link is probably dead too, and would notice it only after a minute
     func renew(_ phoneID: String) {
-        for pair in store.pairs where pair.phoneID == phoneID && talks[pair.id] != nil { lost(pair) }
+        for pair in store.pairs where pair.phoneID == phoneID && talks[pair.id] != nil {
+            lost(pair)
+            connect(pair) // at once: it may tell why adb lost the phone
+        }
     }
 
     private func add(_ pair: Pair) {
         store.pairs.removeAll { $0.phoneID == pair.phoneID || $0.id == pair.id }
         store.pairs.append(pair)
-        do { try save() } catch { NSLog("The companion is not remembered: \(error.localizedDescription)") }
+        do { try save() } catch { DebugLog.shared.add("The companion is not remembered: \(error.localizedDescription)") }
         end(pair.id)
         connectAll()
     }
@@ -206,13 +228,19 @@ final class CompanionLink: ObservableObject {
                 for line in Self.lines(&talk.received) {
                     guard let state = try? JSONDecoder().decode(State.self, from: line) else { continue }
                     talk.answered = true
-                    let isNew = self.states[pair.phoneID] == nil
+                    let isNew = self.states[pair.phoneID] == nil // later, the network has had some seconds to tell the phone
                     if self.states[pair.phoneID] != state { self.states[pair.phoneID] = state }
                     if isNew {
+                        DebugLog.shared.add("🟢 Companion \(state.version) connected")
                         self.tell(pair.phoneID)
                         if Phones.shared.reaches(pair.phoneID) { self.reached(pair.phoneID) }
+                        if case .unpaired = Phones.shared.state(pair.phoneID) { self.askToPair(pair.phoneID) }
                     }
-                    if !state.debugging, state.restarted, Phones.shared.misses(pair.phoneID) { self.send(["ask": "debugging"], talk) }
+                    if !isNew, !talk.unmuted, Phones.shared.facts(pair.phoneID).isMute {
+                        talk.unmuted = true
+                        self.turnOn(pair.phoneID)
+                    }
+                    if !state.debugging, state.restarted, Phones.shared.misses(pair.phoneID) { self.turnOn(pair.phoneID) }
                 }
                 if ended || error != nil || talk.received.count > 4096 { self.lost(pair) } else { self.receive(pair, talk) }
             }
@@ -237,12 +265,20 @@ final class CompanionLink: ObservableObject {
 
     private func lost(_ pair: Pair) {
         end(pair.id)
-        if states.removeValue(forKey: pair.phoneID) != nil { tell(pair.phoneID) }
+        if states.removeValue(forKey: pair.phoneID) != nil {
+            DebugLog.shared.add("🔴 Companion lost")
+            tell(pair.phoneID)
+        }
         retries[pair.id]?.cancel()
         retries[pair.id] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             // Not the old one: the phone may have been paired again
-            if !Task.isCancelled, let self, self.store.pairs.contains(pair) { self.connect(pair) }
+            guard !Task.isCancelled, let self, self.store.pairs.contains(pair) else { return }
+            if let serial = Phones.shared.online.first(where: { $0.phoneID == pair.phoneID })?.id { // the phone may have stopped it
+                DebugLog.shared.add("🟡 The companion is started again")
+                await Task.detached { _ = try? Adb.ask(["-s", serial, "shell", Companion.startLink]) }.value
+            }
+            self.connect(pair)
         }
     }
 }

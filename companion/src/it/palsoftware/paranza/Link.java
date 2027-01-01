@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
@@ -47,6 +48,7 @@ public class Link extends Service {
     static final String TAG = "ParanzaCompanion";
     private static final int HELLO = 5_000, SILENCE = 150_000; // ms. Paranza asks something every minute
     private static final int LONGEST = 4096;
+    private static final int PAIR = 2; // the notification. 1 is the one of the service
 
     /** The Mac on the other side, or null */
     static volatile String connectedTo;
@@ -62,8 +64,15 @@ public class Link extends Service {
             tellState();
         }
     };
+    private final ContentObserver developer = new ContentObserver(handler) {
+        @Override public void onChange(boolean self) { tellState(); }
+    };
     private final ConnectivityManager.NetworkCallback wifi = new ConnectivityManager.NetworkCallback() {
-        @Override public void onLost(Network network) { Debugging.wifiLost(Link.this); }
+        @Override public void onLost(Network network) {
+            Debugging.wifiLost(Link.this);
+            if (Link.onChange != null) Link.onChange.run();
+        }
+        @Override public void onAvailable(Network network) { if (Link.onChange != null) Link.onChange.run(); }
     };
     private SSLServerSocket server;
     private NsdManager.RegistrationListener announcement;
@@ -75,6 +84,15 @@ public class Link extends Service {
         Mac(Socket socket, String name) { this.socket = socket; this.name = name; }
         synchronized void write(JSONObject message) throws IOException {
             socket.getOutputStream().write((message + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    static void start(Context context) {
+        if (!Pairing.exists(context)) return;
+        try {
+            context.startForegroundService(new Intent(context, Link.class));
+        } catch (RuntimeException e) { // Android may forbid it: Paranza starts it at the next connection
+            Log.w(TAG, "not started", e);
         }
     }
 
@@ -91,6 +109,8 @@ public class Link extends Service {
         }
         started = true;
         getContentResolver().registerContentObserver(Settings.Global.getUriFor(Debugging.SETTING), false, observer);
+        getContentResolver().registerContentObserver(
+            Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED), false, developer);
         getSystemService(ConnectivityManager.class).registerNetworkCallback(
             new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifi, handler);
         workers.execute(this::listen);
@@ -99,6 +119,7 @@ public class Link extends Service {
 
     @Override public void onDestroy() {
         getContentResolver().unregisterContentObserver(observer);
+        getContentResolver().unregisterContentObserver(developer);
         if (started) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifi);
         handler.removeCallbacksAndMessages(null);
         if (announcement != null) getSystemService(NsdManager.class).unregisterService(announcement);
@@ -108,6 +129,23 @@ public class Link extends Service {
         workers.shutdownNow();
         connectedTo = null;
         super.onDestroy();
+    }
+
+    /** Android lets only its own settings pair again: a touch opens them */
+    private void askToPair(String mac) {
+        NotificationManager notifications = getSystemService(NotificationManager.class);
+        notifications.createNotificationChannel(new NotificationChannel("pair", "Pairing", NotificationManager.IMPORTANCE_HIGH));
+        notifications.notify(PAIR, new Notification.Builder(this, "pair")
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setContentTitle("Pair again with " + mac)
+            .setContentText("Touch here, then open Wireless debugging.")
+            .setContentIntent(PendingIntent.getActivity(this, PAIR, new Intent(this, PairActivity.class), PendingIntent.FLAG_IMMUTABLE))
+            .setAutoCancel(true)
+            .build());
+    }
+
+    private boolean isDeveloper() {
+        return Settings.Global.getInt(getContentResolver(), Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1;
     }
 
     private Notification notification() {
@@ -189,7 +227,11 @@ public class Link extends Service {
             while (true) {
                 String ask = new JSONObject(readLine(input)).optString("ask");
                 if (ask.equals("debugging")) handler.post(() -> Debugging.turnOn(this));
-                else if (ask.equals("reached")) Debugging.reached(this);
+                else if (ask.equals("pair")) askToPair(mac.name);
+                else if (ask.equals("reached")) {
+                    Debugging.reached(this);
+                    getSystemService(NotificationManager.class).cancel(PAIR);
+                }
                 else mac.write(state()); // also for what only a newer Paranza knows
             }
         } catch (IOException | JSONException e) {
@@ -212,7 +254,8 @@ public class Link extends Service {
 
     private JSONObject state() throws JSONException {
         return new JSONObject().put("version", version())
-            .put("debugging", Debugging.isOn(this)).put("restarted", Debugging.isOffByItself(this));
+            .put("debugging", Debugging.isOn(this)).put("restarted", Debugging.isOffByItself(this))
+            .put("developer", isDeveloper());
     }
 
     private long version() {

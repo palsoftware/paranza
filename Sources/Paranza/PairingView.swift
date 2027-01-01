@@ -13,12 +13,6 @@ struct PairingView: View {
     @State private var address = ""
     @State private var code = ""
     @State private var firstTime = false // the address is the one shown with the code
-    @State private var scanned = false
-    @State private var qrName = PairingView.newName()
-    @State private var password = PairingView.newPassword()
-
-    private static func newName() -> String { "Paranza-" + UUID().uuidString.prefix(8) }
-    private static func newPassword() -> String { String(format: "%06d", Int.random(in: 0..<1_000_000)) }
 
     private var selected: WirelessEndpoint? {
         phones.candidates.count == 1 ? phones.candidates.first : phones.candidates.first { $0.id == selection }
@@ -44,21 +38,10 @@ struct PairingView: View {
         .frame(width: 560, height: 450)
         .tint(Theme.accent)
         .onChange(of: mode) { _, mode in
-            (code, selection, scanned) = ("", nil, false)
+            (code, selection) = ("", nil)
             if phones.pairedHost == nil || mode != .manual { phones.clearNotice() }
-            checkScanned()
         }
-        .onChange(of: phones.candidates) { checkScanned() }
-        .onChange(of: phones.busy) { _, busy in
-            guard !busy else { return }
-            code = ""
-            // A code which did not work, or was stopped, is not valid anymore
-            if scanned, phones.notice?.level != .success {
-                (qrName, password, scanned) = (Self.newName(), Self.newPassword(), false)
-            } else {
-                checkScanned() // the phone may have scanned it meanwhile
-            }
-        }
+        .onChange(of: phones.busy) { _, busy in if !busy { code = "" } }
         .onChange(of: phones.pairedHost) { _, host in
             if let host { (mode, firstTime, address) = (.manual, false, host + ":") }
         }
@@ -120,12 +103,7 @@ struct PairingView: View {
     private var qr: some View {
         Section {
             HStack(spacing: 18) {
-                Image(nsImage: qrImage)
-                    .interpolation(.none).resizable().scaledToFit()
-                    .frame(width: 170, height: 170)
-                    .padding(10)
-                    .background(.white, in: RoundedRectangle(cornerRadius: 8)) // a phone reads it only on white
-                    .accessibilityLabel("QR code to pair the phone")
+                PairingCode()
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Scan it with the phone").font(.headline)
                     Text("""
@@ -201,22 +179,6 @@ struct PairingView: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
-    /// The phone which has scanned the code announces itself with the name written in it
-    private func checkScanned() {
-        guard mode == .qr, !scanned, !phones.busy, let endpoint = phones.candidates.first(where: { $0.service == qrName })
-        else { return }
-        scanned = true
-        phones.pair(endpoint, code: password)
-    }
-
-    private var qrImage: NSImage {
-        let filter = CIFilter.qrCodeGenerator()
-        filter.message = Data("WIFI:T:ADB;S:\(qrName);P:\(password);;".utf8)
-        filter.correctionLevel = "M"
-        guard let output = filter.outputImage, let image = CIContext().createCGImage(output, from: output.extent) else { return NSImage() }
-        return NSImage(cgImage: image, size: .zero)
-    }
-
     private var footer: some View {
         HStack {
             NoticeRow(notice: phones.notice ?? hint)
@@ -248,5 +210,95 @@ struct PairingView: View {
         case .manual: return .init(.info, "Write the address as IP:port", "A phone already paired needs no code.")
         case .nearby: return .init(.info, "A phone is paired only once", "The first time, use a QR code or a pairing code.")
         }
+    }
+}
+
+/// A QR code which pairs the phone that scans it: in the sheet, in the home, and in the window of a phone which
+/// does not know this Mac anymore
+struct PairingCode: View {
+    @ObservedObject private var phones = Phones.shared
+    @State private var scanned = false
+    @State private var name = Self.newName()
+    @State private var password = Self.newPassword()
+
+    private static func newName() -> String { "Paranza-" + UUID().uuidString.prefix(8) }
+    private static func newPassword() -> String { String(format: "%06d", Int.random(in: 0..<1_000_000)) }
+
+    var body: some View {
+        Image(nsImage: image)
+            .interpolation(.none).resizable().scaledToFit()
+            .frame(width: 170, height: 170)
+            .opacity(phones.busy ? 0.3 : 1)
+            .padding(10)
+            .background(.white, in: RoundedRectangle(cornerRadius: 8)) // a phone reads it only on white
+            .accessibilityLabel("QR code to pair the phone")
+            .onChange(of: phones.candidates) { checkScanned() }
+            .task {
+                while !Task.isCancelled {
+                    phones.askForPairing()
+                    try? await Task.sleep(for: .seconds(3))
+                }
+            }
+            .onChange(of: phones.busy) { _, busy in
+                guard !busy else { return }
+                // A code which did not work, or was stopped, is not valid anymore
+                if scanned, phones.notice?.level != .success {
+                    (name, password, scanned) = (Self.newName(), Self.newPassword(), false)
+                } else {
+                    checkScanned() // the phone may have scanned it meanwhile
+                }
+            }
+    }
+
+    /// The phone which has scanned the code announces itself with the name written in it
+    private func checkScanned() {
+        guard !scanned, !phones.busy, let endpoint = phones.candidates.first(where: { $0.service == name }) else { return }
+        scanned = true
+        phones.pair(endpoint, code: password)
+    }
+
+    private var image: NSImage {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data("WIFI:T:ADB;S:\(name);P:\(password);;".utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage, let image = CIContext().createCGImage(output, from: output.extent) else { return NSImage() }
+        return NSImage(cgImage: image, size: .zero)
+    }
+}
+
+/// For a phone already known: the QR code or, as soon as the phone shows its 6 digits, where to write them
+struct PairAgain: View {
+    let phoneID: String
+    @ObservedObject private var phones = Phones.shared
+    @State private var code = ""
+    @State private var tried = false
+    @FocusState private var writing: Bool
+
+    var body: some View {
+        VStack(spacing: 14) {
+            if let page = WirelessEndpoint.codePage(of: phoneID, in: phones.candidates) {
+                TextField("Pairing code", text: $code, prompt: Text("000000"))
+                    .labelsHidden().textFieldStyle(.plain).multilineTextAlignment(.center)
+                    .font(.system(size: 40, weight: .semibold, design: .monospaced))
+                    .frame(width: 190).padding(.vertical, 12)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .disabled(phones.busy)
+                    .focused($writing)
+                    .onAppear { (code, tried, writing) = ("", false, true) }
+                    .onChange(of: code) { _, value in
+                        code = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                        guard code.count == 6, !phones.busy else { return }
+                        tried = true
+                        phones.pair(page, code: code)
+                    }
+                    .onChange(of: phones.busy) { _, busy in if !busy { (code, writing) = ("", true) } }
+            } else {
+                PairingCode()
+            }
+            if tried, let notice = phones.notice, notice.level == .error {
+                Text(notice.detail).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 24)
+            }
+        }
+        .tint(Theme.accent)
     }
 }

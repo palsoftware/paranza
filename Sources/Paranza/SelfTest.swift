@@ -186,6 +186,12 @@ func selfTest() {
     var received = Data("{}\n[]\nhal".utf8)
     precondition(CompanionLink.lines(&received) == [Data("{}".utf8), Data("[]".utf8)] && received == Data("hal".utf8))
     precondition(Phones.reason(notSent: "x\nadb: failed: No space left on device") == "The phone is full.")
+    var facts = PhoneState.Facts()
+    facts.refused = true
+    precondition(DebugLog.lines(facts, address: nil).filter { $0.hasPrefix("🟢") }.isEmpty, "green for a phone which is not there")
+    facts = .init(online: true, announced: true, companion: .init(version: 5, debugging: true, restarted: false, developer: false))
+    precondition(!DebugLog.lines(facts, address: "a").contains { $0.hasPrefix("🔴") }, "red while everything works")
+    precondition(DebugLog.newestFirst("1\n2\n3\n") == "3\n2\n1")
     precondition(Phones.guid("Successfully paired to 192.168.1.8:4 [guid=adb-x-y]") == "adb-x-y")
     precondition(Phone.isAwake(log: "0\n1\n0\n") == false && Phone.isAwake(log: "0\n1\n") == true)
     precondition(Phone.isAwake(log: "--------- beginning of events\n") == nil)
@@ -482,6 +488,69 @@ private func testReconnection() {
     precondition(next(suspended: [a.id]) == b, "not one disconnected by the user")
     precondition(next(devices: [Device(id: a.address, state: .unauthorized)]) == b, "not one which refuses this Mac")
     precondition(next(devices: [Device(id: "usb", state: .online)]) == nil, "one phone is enough")
+
+    // The answers of adb 37 when the phone has forgotten this Mac, and when its port is closed
+    precondition(Phones.isRefusal("failed to connect to 192.168.1.2:43021\n"))
+    precondition(!Phones.isRefusal("failed to connect to '192.168.1.2:1': Connection refused\n"), "the phone did not answer")
+    precondition(!Phones.isRefusal("connected to 192.168.1.2:43021\n") && !Phones.isRefusal("already connected to 192.168.1.2:43021\n"))
+    precondition(Phones.reason("failed to connect to 192.168.1.2:43021\n", pairing: false).contains("Pair it first"))
+
+    // Or Paranza would offer the same update forever. Only inside the app: the build alone has no resources
+    if FileManager.default.fileExists(atPath: Companion.file.path) {
+        let built = try? String(contentsOf: Companion.file.deletingPathExtension().appendingPathExtension("version"), encoding: .utf8)
+        precondition(built == "\(Companion.version)\n", "run companion/build.sh: its app has the version \(built ?? "unknown")")
+    }
+
+    // The state of a phone, from what is known about it
+    func state(_ change: (inout PhoneState.Facts) -> Void) -> PhoneState {
+        var facts = PhoneState.Facts()
+        change(&facts)
+        return .of(facts)
+    }
+    let on = CompanionLink.State(version: 5, debugging: true, restarted: false)
+    let off = CompanionLink.State(version: 5, debugging: false, restarted: false)
+    let restarted = CompanionLink.State(version: 5, debugging: false, restarted: true)
+    precondition(state { $0.online = true; $0.refused = true; $0.companion = off; $0.problem = "x" } == .connected, "nothing else matters")
+    precondition(state { $0.problem = "x"; $0.announced = true } == .blocked("x"))
+    precondition(state { $0.unauthorized = true; $0.known = false } == .asking, "also a phone never seen before")
+    precondition(state { _ in } == .away && state { $0.known = false; $0.companion = off } == .away)
+    precondition(state { $0.announced = true } == .connecting)
+    precondition(state { $0.announced = true; $0.wanted = false } == .ready, "the user disconnected it")
+    precondition(state { $0.announced = true; $0.wanted = false; $0.trying = true } == .connecting)
+    precondition(state { $0.companion = off; $0.announced = true } == .debuggingOff, "the network still remembers it")
+    precondition(state { $0.companion = restarted } == .waking)
+    precondition(state { $0.companion = restarted; $0.wanted = false } == .debuggingOff, "nobody is asking the companion")
+    precondition(state { $0.companion = off; $0.waking = true } == .waking, "the user has pressed Turn On")
+    precondition(state { $0.companion = on } == .connecting)
+    precondition(state { $0.refused = true; $0.wanted = false } == .unpaired(developerOptions: true))
+    precondition(state { $0.refused = true; $0.companion = off } == .debuggingOff, "first on, or it cannot be paired")
+    precondition(state { $0.refused = true; $0.companion = .init(version: 5, debugging: true, restarted: false, developer: false) }
+        == .unpaired(developerOptions: false))
+    precondition(PhoneState.away.isWorthATry(lost: 5, tried: 1) && !PhoneState.away.isWorthATry(lost: 90, tried: 10))
+    precondition(PhoneState.away.isWorthATry(lost: 90, tried: 61) && PhoneState.connected.isWorthATry(lost: 90, tried: 1), "back: at once")
+    precondition(!PhoneState.debuggingOff.isWorthATry(lost: 5, tried: 61))
+    precondition(Phones.isLost("adb: error: failed to read copy response: EOF") && Phones.isLost("adb: device 'x' not found"))
+    precondition(!Phones.isLost("adb: error: failed to copy: No space left on device") && !Phones.isLost("Failure [INSTALL_FAILED_USER_RESTRICTED]"))
+    precondition(PhoneState.Facts(companion: on).isMute && !PhoneState.Facts(companion: off).isMute && !PhoneState.Facts().isMute)
+    precondition(!PhoneState.Facts(announced: true, companion: on).isMute && !PhoneState.Facts(wanted: false, companion: on).isMute)
+    precondition(!PhoneState.Facts(online: true, companion: on).isMute && !PhoneState.Facts(refused: true, companion: on).isMute)
+    precondition(WirelessEndpoint.phoneID("adb-S-1-x._adb-tls-connect._tcp") == "S-1" && WirelessEndpoint.phoneID("192.168.1.2") == nil)
+    let page = WirelessEndpoint(kind: .pairing, service: "adb-S1-x", host: "192.168.1.2", port: 3)
+    let scanned = WirelessEndpoint(kind: .pairing, service: "Paranza-1234ABCD", host: "192.168.1.2", port: 4)
+    precondition(WirelessEndpoint.codePage(of: "S1", in: [scanned, page]) == page)
+    precondition(WirelessEndpoint.codePage(of: "S2", in: [scanned, page]) == nil, "the code of another phone")
+    let old = try? JSONDecoder().decode(CompanionLink.State.self, from: Data(#"{"version":4,"debugging":true,"restarted":false}"#.utf8))
+    precondition(old != nil && old?.developer == nil, "an older companion still talks")
+
+    // Whether to ask the companion for Wireless debugging
+    func misses(known: Set<String> = ["adb-S1-x._adb-tls-connect._tcp"], suspended: Set<String> = [], online: [Device] = []) -> Bool {
+        Phones.misses("S1", known: known, suspended: suspended, online: online)
+    }
+    precondition(misses())
+    precondition(!misses(known: []) && !misses(known: ["adb-S12-x._adb-tls-connect._tcp"]), "only a paired one")
+    precondition(!misses(suspended: ["adb-S1-x._adb-tls-connect._tcp"]), "the user disconnected it")
+    precondition(!misses(online: [Device(id: "usb", state: .online, serial: "S1")]), "it is already here")
+    precondition(misses(online: [Device(id: "usb", state: .online, serial: "S2")]), "another phone is not this one")
 }
 
 /// The buffer follows the Wi-Fi: 60 frames per second, which arrive in groups

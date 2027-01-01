@@ -21,6 +21,16 @@ struct WirelessEndpoint: Identifiable, Hashable {
     /// The same after Wireless debugging is turned off and on, when the network may add " (2)" to the name
     var phone: String { "\(service.replacing(#/ \(\d+\)$/#, with: "")).\(kind.rawValue)" }
 
+    /// "adb-1234-abcdef._adb-tls-connect._tcp" is the phone with the serial 1234
+    static func phoneID(_ phone: String) -> String? {
+        phone.wholeMatch(of: #/adb-(.+)-[^-]+\._adb-tls-connect\._tcp/#).map { String($0.1) }
+    }
+
+    /// The page with the 6 digits, open on this phone. A phone which has scanned a QR code uses the name in it.
+    static func codePage(of phoneID: String, in endpoints: [Self]) -> Self? {
+        endpoints.first { $0.kind == .pairing && Self.phoneID("\($0.service).\(Kind.connect.rawValue)") == phoneID }
+    }
+
     func matches(_ device: Device) -> Bool {
         kind == .connect && (device.id == address || (!service.isEmpty && (device.id == id || device.id == id + ".")))
     }
@@ -52,7 +62,7 @@ final class WirelessBrowser: NSObject, @preconcurrency NetServiceDelegate {
     var denied: (Bool) -> Void = { _ in }
 
     private var endpoints: [WirelessEndpoint] = []
-    private var browsers: [NWBrowser] = []
+    private var browsers: [WirelessEndpoint.Kind: NWBrowser] = [:]
     private var pending: [String: NetService] = [:]
     private var retries: [String: Task<Void, Never>] = [:]
     private var found: [String: (kind: WirelessEndpoint.Kind, name: String)] = [:]
@@ -60,10 +70,17 @@ final class WirelessBrowser: NSObject, @preconcurrency NetServiceDelegate {
 
     func restart() {
         generation += 1
-        browsers.forEach { $0.cancel() }
+        browsers.values.forEach { $0.cancel() }
         for id in found.keys { forget(id) }
         endpoints = []
-        browsers = WirelessEndpoint.Kind.allCases.map(browse)
+        for kind in WirelessEndpoint.Kind.allCases { browsers[kind] = browse(kind) }
+    }
+
+    /// A new search asks at once. An old one asks more and more rarely, and the Wi-Fi may lose what the phone announces.
+    func askForPairing() {
+        guard !found.values.contains(where: { $0.kind == .pairing }) else { return }
+        browsers[.pairing]?.cancel()
+        browsers[.pairing] = browse(.pairing)
     }
 
     private func browse(_ kind: WirelessEndpoint.Kind) -> NWBrowser {
@@ -112,7 +129,7 @@ final class WirelessBrowser: NSObject, @preconcurrency NetServiceDelegate {
         let service = NetService(domain: "local.", type: kind.rawValue + ".", name: name)
         pending[id] = service
         service.delegate = self
-        service.resolve(withTimeout: 4)
+        service.resolve(withTimeout: kind == .pairing ? 2 : 4) // the user is waiting with the code in hand
     }
 
     func netServiceDidResolveAddress(_ sender: NetService) { finish(sender) }
@@ -132,7 +149,7 @@ final class WirelessBrowser: NSObject, @preconcurrency NetServiceDelegate {
         // The port changes without any notice when Wireless debugging is turned off and on
         retries[id]?.cancel()
         retries[id] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(endpoint == nil ? 5 : 25))
+            try? await Task.sleep(for: .seconds(endpoint != nil ? 25 : kind == .pairing ? 0.5 : 5))
             if !Task.isCancelled { self?.resolve(id) }
         }
     }

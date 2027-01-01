@@ -10,10 +10,9 @@ struct PhoneError: LocalizedError {
 final class Phone {
     // The client and the server must have exactly the same version
     private static let serverVersion = "5.2"
-    private static let serverPath = "/data/local/tmp/scrcpy-server.jar"
 
-    let name: String
     let codec: VideoCodec
+    let hasPlayground: Bool // the test app of this project
     let pacer = Pacer()
     private var firstHeader: PacketHeader? // already read, to know that the video starts
     let serial: String
@@ -38,34 +37,29 @@ final class Phone {
     static func connect(serverFile: URL, last: String, phoneID: String) throws -> Phone {
         try Adb.start()
         let serial = try Adb.findDevice(last: last, phoneID: phoneID)
-        let media = (try? Adb.run("-s", serial, "shell", "dumpsys", "media.player")) ?? ""
+        // Together, because the picture waits for the answer
+        let answer = (try? Adb.run("-s", serial, "shell", "cmd package path paranza.playground; dumpsys media.player")) ?? ""
+        let hasPlayground = answer.hasPrefix("package:")
         // The encoder may be there and not work
-        if VideoCodec.best(media: media) == .h265, let phone = try? Phone(serial, .h265, serverFile) { return phone }
-        return try Phone(serial, .h264, serverFile)
+        if VideoCodec.best(media: answer) == .h265,
+            let phone = try? Phone(serial, .h265, serverFile, hasPlayground: hasPlayground) { return phone }
+        return try Phone(serial, .h264, serverFile, hasPlayground: hasPlayground)
     }
 
-    private init(_ serial: String, _ codec: VideoCodec, _ serverFile: URL) throws {
+    private init(_ serial: String, _ codec: VideoCodec, _ serverFile: URL, hasPlayground: Bool) throws {
         self.serial = serial
         self.codec = codec
         self.serverFile = serverFile
-        try Adb.run("-s", serial, "push", serverFile.path, Self.serverPath)
-
-        let id = String(format: "%08x", UInt32.random(in: 0...0x7fff_ffff))
-        let output = try Adb.run("-s", serial, "forward", "tcp:0", "localabstract:scrcpy_\(id)")
-        guard let port = UInt16(output) else { throw PhoneError("Invalid adb port: \(output)") }
-        defer { _ = try? Adb.run("-s", serial, "forward", "--remove", "tcp:\(port)") }
-
-        let server = try Adb.launch(
-            "-s", serial, "shell", "CLASSPATH=\(Self.serverPath)", "app_process", "/",
-            "com.genymobile.scrcpy.Server", Self.serverVersion, "scid=\(id)", "log_level=info",
-            "tunnel_forward=true", "audio=false", // see openSound
-            "power_on=false", // waking the phone is up to the user
+        self.hasPlayground = hasPlayground
+        let (server, name, video) = try Self.startServer(
+            serial, serverFile, "audio=false", // see openSound
             // No max_fps: on a 120 Hz screen a limit of 60 drops frames unevenly, and the animations stutter.
             // At 120 fps the encoder of the phone takes 60-90 ms more when the whole screen moves, which
             // the buffer hides; the full size would be worse. This one is about a window on a Mac
             "max_size=1920", "video_codec=\(codec)", "video_bit_rate=\(codec.bitRate)")
         self.server = server
-        var opened: [Int32] = []
+        socket = video
+        var opened = [video]
         var ready = false
         defer {
             if !ready {
@@ -73,33 +67,21 @@ final class Phone {
                 server.terminate()
             }
         }
-        socket = try Self.connectToServer(port: port, server: server)
-        opened.append(socket)
-        guard let control = Self.connect(port: port) else { throw PhoneError("The phone does not accept input.") }
+        guard let control = Self.open(localSocket: name, of: serial) else { throw PhoneError("The phone does not accept input.") }
         controlSocket = control
         opened.append(control)
         var on: Int32 = 1
         setsockopt(control, IPPROTO_TCP, TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))
-        // Report write errors instead of killing the app
-        setsockopt(control, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         _ = fcntl(alive.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
 
-        // Fixed-size field, padded with zeros
-        guard let model = Self.read(socket, 64), let answer = Self.read(socket, 4) else {
-            throw PhoneError("The phone closed the connection.")
-        }
+        Self.setTimeout(video, seconds: 10) // the connection may freeze right now
+        guard let answer = Self.read(video, 4) else { throw PhoneError("The phone closed the connection.") }
         // The first header comes once the encoder has started
         guard answer == Array(codec.rawValue.utf8),
-            let header = Self.read(socket, PacketHeader.length).flatMap(PacketHeader.init)
+            let header = Self.read(video, PacketHeader.length).flatMap(PacketHeader.init)
         else { throw PhoneError("The phone cannot stream its screen.") }
         firstHeader = header
-        Self.setTimeout(socket, seconds: 0) // from now on, a still screen sends nothing
-        let deviceName = try? Adb.run("-s", serial, "shell", "settings", "get", "global", "device_name")
-        if let deviceName, !deviceName.isEmpty, deviceName != "null" {
-            name = deviceName
-        } else {
-            name = String(decoding: model.prefix { $0 != 0 }, as: UTF8.self)
-        }
+        Self.setTimeout(video, seconds: 0) // from now on, a still screen sends nothing
         ready = true
     }
 
@@ -119,21 +101,28 @@ final class Phone {
 
     /// Blocking. It ends as soon as its socket is closed
     private func openServer(_ options: String...) -> Int32? {
+        try? Self.startServer(serial, serverFile, options.joined(separator: " ")).socket
+    }
+
+    /// Blocking. name: of the local socket of the phone, for the others after the first one
+    private static func startServer(
+        _ serial: String, _ serverFile: URL, _ options: String...
+    ) throws -> (process: Process, name: String, socket: Int32) {
         let id = String(format: "%08x", UInt32.random(in: 0...0x7fff_ffff))
         let path = "/data/local/tmp/paranza-\(id).jar" // each server deletes its file
-        guard (try? Adb.run("-s", serial, "push", serverFile.path, path)) != nil,
-            let server = try? Adb.launch(
-                "-s", serial, "shell", "CLASSPATH=\(path) app_process / com.genymobile.scrcpy.Server \(Self.serverVersion)",
-                "scid=\(id)", "log_level=info", "tunnel_forward=true", options.joined(separator: " "),
-                "power_on=false", "send_dummy_byte=false", "send_device_meta=false")
-        else { return nil }
+        try Adb.run("-s", serial, "push", serverFile.path, path)
+        let server = try Adb.launch(
+            "-s", serial, "shell", "CLASSPATH=\(path) app_process / com.genymobile.scrcpy.Server \(serverVersion)",
+            "scid=\(id)", "log_level=info", "tunnel_forward=true", options.joined(separator: " "),
+            "power_on=false", // waking the phone is up to the user
+            "send_dummy_byte=false", "send_device_meta=false")
         let end = Date() + 10
         while server.isRunning, Date() < end {
-            if let fd = open(localSocket: "scrcpy_\(id)") { return fd }
+            if let socket = open(localSocket: "scrcpy_\(id)", of: serial) { return (server, "scrcpy_\(id)", socket) }
             usleep(100_000)
         }
         server.terminate()
-        return nil
+        throw PhoneError("The scrcpy server did not start on the phone.")
     }
 
     func send(_ message: ControlMessage) {
@@ -300,8 +289,11 @@ final class Phone {
     /// it, and the server would end: then nothing changes.
     /// Gboard remembers forever, by name, the keyboards for which its button has opened the one on
     /// the screen: with a new name each time, it stays away again from the next connection.
+    /// Blocking. Android freezes its screen for a moment when a keyboard comes: if the companion is open, it
+    /// waits for the end of the meeting of the octopuses. Nobody types there.
     func plugKeyboard() {
-        guard (try? Adb.run("-s", serial, "shell", "test", "-w", "/dev/uhid")) != nil else { return }
+        let ready = "test -w /dev/uhid && if dumpsys window | grep -q 'mCurrentFocus.*\(Companion.package)/'; then sleep 8; fi"
+        guard (try? Adb.run("-s", serial, "shell", ready)) != nil else { return }
         send(.plugKeyboard(name: String(format: "Paranza %04x", UInt16.random(in: 0...0xffff))))
     }
 
@@ -315,11 +307,10 @@ final class Phone {
         line.hasPrefix("mRotation=") ? Int(line.dropFirst(10)) : nil
     }
 
-    /// The test app of this project
-    var hasPlayground: Bool { (try? Adb.run("-s", serial, "shell", "pm", "path", "paranza.playground")) != nil }
-
     /// Connect to a local socket of the phone, asking the adb server directly: nil if nobody listens
-    func open(localSocket name: String) -> Int32? {
+    func open(localSocket name: String) -> Int32? { Self.open(localSocket: name, of: serial) }
+
+    private static func open(localSocket name: String, of serial: String) -> Int32? {
         try? Adb.request("host:transport:\(serial)", "localabstract:\(name)")
     }
 
@@ -346,22 +337,7 @@ final class Phone {
         return nil
     }
 
-    private static func connectToServer(port: UInt16, server: Process) throws -> Int32 {
-        // adb accepts the connection even if the server is not listening yet: only
-        // the "dummy byte" sent by the server proves that it is connected
-        let end = Date() + 10
-        while server.isRunning, Date() < end {
-            if let fd = connect(port: port) {
-                setTimeout(fd, seconds: 10) // the connection may freeze right now
-                if read(fd, 1) != nil { return fd }
-                Darwin.close(fd)
-            }
-            usleep(100_000)
-        }
-        throw PhoneError("The scrcpy server did not start on the phone.")
-    }
-
-    private static func setTimeout(_ fd: Int32, seconds: Int) {
+    fileprivate static func setTimeout(_ fd: Int32, seconds: Int) {
         var time = timeval(tv_sec: seconds, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &time, socklen_t(MemoryLayout<timeval>.size))
     }
@@ -399,6 +375,7 @@ enum Adb {
         guard let fd = Phone.connect(port: port) else { throw PhoneError("adb does not answer.") }
         var on: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+        Phone.setTimeout(fd, seconds: 10) // on a frozen connection the answer never comes
         for service in services {
             let request = Array((String(format: "%04x", service.utf8.count) + service).utf8)
             guard Darwin.send(fd, request, request.count, 0) == request.count,
@@ -408,6 +385,7 @@ enum Adb {
                 throw PhoneError("adb refused: \(service)")
             }
         }
+        Phone.setTimeout(fd, seconds: 0)
         return fd
     }
 

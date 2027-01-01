@@ -38,7 +38,8 @@ final class Phones: ObservableObject {
     @Published private(set) var searching = true
     @Published private(set) var busy = false // pairing, or connecting
     @Published private(set) var pairedHost: String? // paired, but its port is unknown: the user has to write it
-    @Published var notice: Notice?
+    @Published private(set) var refused = Set<String>() // these phones do not know this Mac anymore: to pair again
+    @Published var notice: Notice? { didSet { if let notice, notice != oldValue { DebugLog.shared.add("\(notice.title) \(notice.detail)") } } }
     @Published var transfer: Notice?
     @Published var companion: Notice? // it came or went, for a few seconds
     @Published var pairing: Pairing? { didSet { schedule() } } // the sheet
@@ -59,9 +60,10 @@ final class Phones: ObservableObject {
     private let browser = WirelessBrowser()
     private var all: [Device] = [] // devices has each phone only once for each link
     private var action: Task<Void, Never>?
-    private var retry: Task<Void, Never>?
+    private var retry: (endpoint: WirelessEndpoint, task: Task<Void, Never>)? { didSet { oldValue?.task.cancel() } }
     private var target: WirelessEndpoint?
-    private var suspended = Set<String>() // disconnected by the user
+    @Published private var suspended = Set<String>() // disconnected by the user
+    @Published private var waking: [String: Task<Void, Never>] = [:] // by phoneID
     private var attempts: [String: Int] = [:]
 
     var online: [Device] { devices.filter { $0.state == .online } }
@@ -69,10 +71,59 @@ final class Phones: ObservableObject {
     var connections: [WirelessEndpoint] { endpoints.filter { $0.kind == .connect } }
     var candidates: [WirelessEndpoint] { endpoints.filter { $0.kind == .pairing } }
 
-    /// Already paired and on the network, but not connected, not even with the cable
-    var available: [WirelessEndpoint] {
-        connections.filter { endpoint in
-            isKnown(endpoint) && device(endpoint) == nil && !online.contains { endpoint.service.hasPrefix("adb-\($0.serial)-") }
+    // MARK: The state of each phone
+
+    /// Everything Paranza knows about a phone goes through here: see PhoneState
+    func state(_ phoneID: String) -> PhoneState { .of(facts(phoneID)) }
+
+    func facts(_ phoneID: String) -> PhoneState.Facts {
+        let endpoint = endpoint(phoneID)
+        let blocked = "macOS does not let Paranza look for phones. Allow it in Privacy & Security › Local Network."
+        return .init(
+            online: online.contains { $0.phoneID == phoneID },
+            unauthorized: devices.contains { device in
+                device.state == .unauthorized && (device.phoneID == phoneID || endpoint?.matches(device) == true)
+            },
+            problem: problem ?? (denied ? blocked : nil),
+            known: known.contains { WirelessEndpoint.phoneID($0) == phoneID },
+            wanted: misses(phoneID),
+            trying: busy && target.map { WirelessEndpoint.phoneID($0.phone) == phoneID } == true,
+            refused: refused.contains { WirelessEndpoint.phoneID($0) == phoneID },
+            announced: endpoint != nil,
+            waking: waking[phoneID] != nil,
+            companion: CompanionLink.shared.states[phoneID])
+    }
+
+    /// The phones to show beside the connected ones: already paired, and of which something is known
+    var around: [String] {
+        Set(known.compactMap(WirelessEndpoint.phoneID)).sorted().filter { ![.connected, .away].contains(state($0)) }
+    }
+
+    /// Also the ones which are away, or only on the cable
+    var everyPhone: [String] { Set(known.compactMap(WirelessEndpoint.phoneID) + devices.filter { $0.state == .online }.map(\.phoneID)).sorted() }
+
+    private func endpoint(_ phoneID: String) -> WirelessEndpoint? {
+        connections.first { WirelessEndpoint.phoneID($0.phone) == phoneID }
+    }
+
+    func name(phoneID: String) -> String {
+        names.first { WirelessEndpoint.phoneID($0.key) == phoneID }?.value ?? online.first { $0.phoneID == phoneID }?.name ?? "Paired phone"
+    }
+
+    func connect(phoneID: String) { if let endpoint = endpoint(phoneID) { connect(endpoint) } else { turnOn(phoneID) } }
+
+    /// Also when the user had turned it off: now the user wants it on
+    func turnOn(_ phoneID: String) {
+        suspended = suspended.filter { WirelessEndpoint.phoneID($0) != phoneID }
+        CompanionLink.shared.turnOn(phoneID)
+    }
+
+    /// The companion tries for about a minute, off and on: see Debugging.java
+    func isWaking(_ phoneID: String) {
+        waking[phoneID]?.cancel()
+        waking[phoneID] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(70))
+            if !Task.isCancelled { self?.waking[phoneID] = nil }
         }
     }
 
@@ -108,9 +159,13 @@ final class Phones: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.searching = false }
     }
 
+    func askForPairing() { browser.askForPairing() }
+
     private func update(endpoints: [WirelessEndpoint]) {
         guard endpoints != self.endpoints else { return }
+        let pages = Set(candidates.map(\.id))
         self.endpoints = endpoints
+        for page in candidates where !pages.contains(page.id) { DebugLog.shared.add("🟡 The phone is ready to pair: \(page.address)") }
         attempts = attempts.filter { address, _ in endpoints.contains { $0.address == address } }
         rememberServices()
         schedule()
@@ -127,7 +182,10 @@ final class Phones: ObservableObject {
             }
         }
         devices = list.filter { !$0.wireless || $0.state != .online || chosen[$0.phoneID] == $0.id }
-        for phoneID in chosen.keys { CompanionLink.shared.reached(phoneID) }
+        for phoneID in chosen.keys {
+            CompanionLink.shared.reached(phoneID)
+            waking.removeValue(forKey: phoneID)?.cancel()
+        }
         rememberServices()
         if !busy, !online.isEmpty, !wasOnline || notice?.level == .error { (notice, pairedHost, attempts) = (nil, nil, [:]) }
         schedule()
@@ -161,6 +219,14 @@ final class Phones: ObservableObject {
             guard let device = all.first(where: { $0.state == .online && endpoint.matches($0) }) else { continue }
             known.insert(endpoint.phone)
             names[endpoint.phone] = device.name
+            pairedAgain(endpoint.phone)
+        }
+    }
+
+    private func pairedAgain(_ phone: String) {
+        if refused.contains(phone) { // it was suspended only for this
+            refused.remove(phone)
+            suspended.remove(phone)
         }
     }
 
@@ -185,15 +251,17 @@ final class Phones: ObservableObject {
 
     /// Also after a change of the setting
     func schedule() {
-        retry?.cancel()
-        guard let endpoint = next else { return }
+        guard let endpoint = next else { return retry = nil }
+        guard retry?.endpoint != endpoint else { return } // adb tells every small change: the wait would never end
         let delay = [1, 5, 15, 45][min(attempts[endpoint.address, default: 0], 3)]
-        retry = Task { [weak self] in
+        retry = (endpoint, Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            guard !Task.isCancelled, let self, self.next == endpoint else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.retry = nil
+            guard self.next == endpoint else { return self.schedule() }
             self.attempts[endpoint.address, default: 0] += 1
             self.connect(endpoint, alone: true)
-        }
+        })
     }
 
     /// Over the Wi-Fi, now
@@ -201,15 +269,19 @@ final class Phones: ObservableObject {
 
     /// Paranza would connect this phone again, if only its Wireless debugging were on
     func misses(_ phoneID: String) -> Bool {
-        func same(_ id: String) -> Bool { id.hasPrefix("adb-\(phoneID)-") }
-        return reconnects && known.contains(where: same) && !suspended.contains(where: same) && !online.contains { $0.phoneID == phoneID }
+        reconnects && Self.misses(phoneID, known: known, suspended: suspended, online: online)
+    }
+
+    nonisolated static func misses(_ phoneID: String, known: Set<String>, suspended: Set<String>, online: [Device]) -> Bool {
+        func same(_ id: String) -> Bool { WirelessEndpoint.phoneID(id) == phoneID }
+        return known.contains(where: same) && !suspended.contains(where: same) && !online.contains { $0.phoneID == phoneID }
     }
 
     /// Until the user connects it again
     func disconnect(_ device: Device) {
         let same = all.filter { $0.wireless && $0.phoneID == device.phoneID }
         suspended.formUnion(connections.filter { endpoint in same.contains(where: endpoint.matches) }.map(\.phone))
-        retry?.cancel()
+        retry = nil
         DispatchQueue.global().async { for device in same { _ = try? Adb.run("disconnect", device.id) } }
         notice = Notice(.info, "\(device.name) is disconnected", "It stays so until you connect it again.")
     }
@@ -241,7 +313,7 @@ final class Phones: ObservableObject {
 
     private func perform(_ endpoint: WirelessEndpoint, code: String?, alone: Bool) {
         guard !busy else { return }
-        retry?.cancel()
+        retry = nil
         if !alone { suspended.remove(endpoint.phone) }
         (busy, pairedHost, target) = (true, nil, endpoint)
         notice = Notice(.working, code == nil ? "Connecting…" : "Pairing…", endpoint.address)
@@ -257,7 +329,11 @@ final class Phones: ObservableObject {
                     guard done, text.contains("Successfully paired") else { throw PhoneError(Self.reason(text, pairing: true)) }
                     paired = true
                     let guid = Self.guid(text)
-                    if let guid { self.known.insert("\(guid).\(WirelessEndpoint.Kind.connect.rawValue)") }
+                    if let guid {
+                        let phone = "\(guid).\(WirelessEndpoint.Kind.connect.rawValue)"
+                        self.known.insert(phone)
+                        self.pairedAgain(phone)
+                    }
                     self.notice = Notice(.working, "Paired. Looking for the phone…", "Keep Wireless debugging on.")
                     destination = nil
                     for _ in 0..<40 where destination == nil {
@@ -275,8 +351,19 @@ final class Phones: ObservableObject {
                 self.target = destination
                 if let device = self.device(destination) { return self.finish(device, alone) }
                 self.notice = Notice(.working, "Connecting…", destination.address)
-                let (_, text) = try await Self.ask(["connect", destination.address])
+                var (_, text) = try await Self.ask(["connect", destination.address])
+                DebugLog.shared.add("adb connect: \(text)")
+                if Self.isRefusal(text) { // twice: the Wi-Fi may have dropped in the middle of the first one
+                    try await Task.sleep(for: .seconds(1))
+                    (_, text) = try await Self.ask(["connect", destination.address])
+                }
                 try Task.checkCancellation()
+                if Self.isRefusal(text), self.isKnown(destination), self.device(destination) == nil {
+                    self.refused.insert(destination.phone)
+                    if let phoneID = WirelessEndpoint.phoneID(destination.phone) { CompanionLink.shared.askToPair(phoneID) }
+                    self.suspended.insert(destination.phone)
+                    if self.pairing == nil { return self.stopped(nil) } // the QR code is already there, and says it all
+                }
                 // adb says "failed" with a success code too
                 guard text.contains("connected to ") else { throw PhoneError(Self.reason(text, pairing: false)) }
                 for _ in 0..<25 {
@@ -297,7 +384,7 @@ final class Phones: ObservableObject {
         }
     }
 
-    private func stopped(_ notice: Notice) {
+    private func stopped(_ notice: Notice?) {
         (busy, action, target, self.notice) = (false, nil, nil, notice)
         schedule()
     }
@@ -308,8 +395,15 @@ final class Phones: ObservableObject {
         if opensAlone, opened == nil, !alone || mayOpenAlone { open(device) }
     }
 
-    private static func reason(_ text: String, pairing: Bool) -> String {
+    /// The phone answered, but does not trust the certificate of this Mac. adb gives no reason only then:
+    /// "failed to connect to 192.168.1.2:43021", and not "failed to connect to '192.168.1.2:43021': Connection refused".
+    nonisolated static func isRefusal(_ text: String) -> Bool {
+        text.contains("failed to connect to ") && !text.contains("': ")
+    }
+
+    nonisolated static func reason(_ text: String, pairing: Bool) -> String {
         let port = pairing ? "the port in the window with the code" : "the port at the top of the Wireless debugging page"
+        let refusal = !pairing && isRefusal(text)
         let text = text.lowercased()
         func has(_ words: String...) -> Bool { words.contains(where: text.contains) }
         if has("no route", "unreachable", "not permitted") {
@@ -318,7 +412,7 @@ final class Phones: ObservableObject {
         if has("refused") { return "The phone refuses the connection. Check that Wireless debugging is on, and \(port)." }
         if has("timed out", "timeout") || text.isEmpty { return "The phone does not answer. Check that both are on the same Wi-Fi network, and \(port)." }
         if has("wrong password", "invalid pairing") { return "The code is wrong or too old. Open a new one on the phone." }
-        if has("authenticate", "not authorized") { return "The phone does not know this Mac. Pair it first." }
+        if refusal || has("authenticate", "not authorized") { return "The phone does not know this Mac. Pair it first." }
         if pairing { return "Keep the window with the code open on the phone, and check the code and its port." }
         return String(text.suffix(180))
     }
@@ -468,8 +562,7 @@ final class Phones: ObservableObject {
             }
             if result.done { return }
             reason = result.text
-            let lost = ["eof", "closed", "offline", "reset", "broken pipe", "no devices", "' not found"].contains(where: reason.lowercased().contains)
-            if attempt == 1 || !lost { break }
+            if attempt == 1 || !Self.isLost(reason) { break }
         }
         throw PhoneError(Self.reason(notSent: reason))
     }
@@ -481,6 +574,11 @@ final class Phones: ObservableObject {
             try? await Task.sleep(for: .milliseconds(500))
         }
         return nil
+    }
+
+    /// The connection dropped while sending, and not a refusal of the phone: to try again
+    nonisolated static func isLost(_ reason: String) -> Bool {
+        ["eof", "closed", "offline", "reset", "broken pipe", "no devices", "' not found"].contains(where: reason.lowercased().contains)
     }
 
     nonisolated static func done(files: Int, apps: Int) -> String {

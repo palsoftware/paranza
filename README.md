@@ -15,6 +15,10 @@ catch. Here they are your phone and your Mac.
   this off in the settings, to choose each time. The house in the bar of the phone, or
   <kbd>Cmd</kbd>+<kbd>0</kbd>, brings you back to them
 - A phone which you disconnect stays there while it is on the Wi-Fi: Connect brings it back
+- When the phone does not come back, its window shows what is missing: the QR code if you removed this Mac from the
+  phone, or a button to connect it, with the optional companion. If you prefer the 6-digit code, open
+  it on the phone: the window asks for it by itself. The companion
+  shows a notification which opens the right settings, and turns the developer options on if they are off
 - The + of that window adds a phone, by scanning a QR code, or with the 6-digit code of Android, or
   by address
 - Drop files and folders on the phone, or on that window, to send them to `Download/Paranza`; APKs
@@ -160,12 +164,14 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `PairingView.swift` | The sheet to add a phone |
 | `HomeStyle.swift` | The accent color and the pieces which the windows share |
 | `MainMenu.swift` | The menu bar |
+| `DebugWindow.swift` | States, events and logs of the connection: <kbd>Ctrl</kbd>+<kbd>Option</kbd>+<kbd>Cmd</kbd>+<kbd>D</kbd> |
 | `HelpWindow.swift` | The gestures, the keys, and how to prepare a phone |
 | `Files.swift` | Files dropped on a window, and their names on the phone |
 | `Arrival.swift` | The notification on the phone about what has arrived |
 | `Companion.swift` | Offers the companion app for the phone |
 | `CompanionLink.swift` | Talks with the companion over the Wi-Fi, without adb |
 | `Phones.swift` | Which phones there are; pairs them, connects them again, sends them files |
+| `PhoneState.swift` | How each phone is now, decided in one place for all the windows |
 | `Device.swift` | The phones as adb sees them |
 | `Wireless.swift` | Finds the phones on the Wi-Fi network |
 | `Phone.swift` | adb, server startup, sockets |
@@ -207,6 +213,9 @@ does not when you turned it off yourself. While it runs, the phone shows a notif
 
 It is signed with a key which is not in the repository, `~/.paranza/companion.keystore` or `PARANZA_KEY`. Without it
 the script uses the debug key of your Mac: Android then asks to remove the other Companion first.
+
+The icons of the two apps are two boats with one rope. `icons/draw.py` draws both, in all their sizes: after a
+change run it, then build the two apps again.
 
 The client and the server must have the same version. To update the server, replace
 `Resources/scrcpy-server`, change `serverVersion` in `Phone.swift`, and check the protocol

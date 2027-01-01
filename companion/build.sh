@@ -12,9 +12,12 @@ platform="$sdk/platforms/$(ls "$sdk/platforms" | sort -V | tail -1)/android.jar"
 out="${OUT:-$PWD/../Resources/companion.apk}"
 build="$(mktemp -d)"
 trap 'rm -rf "$build"' EXIT
-mkdir "$build/classes"
+mkdir "$build/classes" "$build/test"
+javac -d "$build/test" src/it/palsoftware/paranza/Blame.java test/BlameTest.java
+java -cp "$build/test" it.palsoftware.paranza.BlameTest
 version="$(sed -n 's/.*static let version = \([0-9]*\).*/\1/p' ../Sources/Paranza/Companion.swift)" # Paranza offers the update
-"$tools/aapt2" link --manifest AndroidManifest.xml -I "$platform" -o "$build/unaligned.apk" \
+"$tools/aapt2" compile --dir res -o "$build/res.zip" # the icon, which icons/draw.py writes
+"$tools/aapt2" link "$build/res.zip" --manifest AndroidManifest.xml -I "$platform" -o "$build/unaligned.apk" \
     --version-code "${version:?}" --version-name "$version" ${DEBUG:+--debug-mode}
 javac --release 11 -Xlint:-options -cp "$platform" -d "$build/classes" src/it/palsoftware/paranza/*.java
 "$tools/d8" --release --min-api 30 --lib "$platform" --output "$build" $(find "$build/classes" -name '*.class')
@@ -43,5 +46,6 @@ if [ ${#password[@]} = 0 ] && security find-generic-password -s "$saved" >/dev/n
 else
     sign
 fi
+echo "$version" > "${out%.apk}.version" # the self-test of Paranza compares it
 echo "Built $out, signed by:"
 "$tools/apksigner" verify --print-certs "$out" | grep -E 'DN|SHA-256' | head -2

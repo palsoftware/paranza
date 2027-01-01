@@ -15,7 +15,10 @@ enum MainMenu {
             .separator(),
             item("Bring All to Front", #selector(NSApplication.arrangeInFront)),
         ])
-        let help = menu("Help", [item("Paranza Help", #selector(AppDelegate.showHelp))])
+        let debug = item("Debug", #selector(AppDelegate.showDebug), "d", [.command, .option, .control])
+        debug.isHidden = true // only for who knows the keys
+        debug.allowsKeyEquivalentWhenHidden = true
+        let help = menu("Help", [item("Paranza Help", #selector(AppDelegate.showHelp)), debug])
         let bar = NSMenu()
         for menu in [
             menu("Paranza", [

@@ -2,10 +2,10 @@ import AppKit
 
 /// The app of Paranza for the phone: see companion/
 enum Companion {
-    static let version = 4 // raise it with every change, and build the app again: companion/build.sh reads it
+    static let version = 5 // raise it with every change, and build the app again: companion/build.sh reads it
     static let offerKey = "offerCompanion"
     static let file = Bundle.main.resourceURL!.appendingPathComponent("companion.apk")
-    private static let package = "it.palsoftware.paranza"
+    static let package = "it.palsoftware.paranza"
     private static let permission = "android.permission.WRITE_SECURE_SETTINGS"
 
     static var offers: Bool { UserDefaults.standard.object(forKey: offerKey) as? Bool ?? true }

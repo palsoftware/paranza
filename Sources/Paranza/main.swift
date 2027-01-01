@@ -13,6 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var placed = false // by the user, now or the last time
     private lazy var home = HomeWindow()
     private lazy var help = HelpWindow()
+    private lazy var debug = DebugWindow()
+    private var statistics: Timer?
     private lazy var dropNotice = DropNotice()
     private var dropped: AnyCancellable?
     private var target: Device? // the phone chosen in the home
@@ -21,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var audio: AudioCapture?
     private let clipboard = ClipboardSync()
     private var lastSerial: String? // once connected: then look for this phone until it is back
+    private var (lostAt, triedAt) = (Date.distantPast, Date.distantPast)
     private var delayMeter: DelayMeter? // only if the Playground is installed
     private var offered: Set<String> = [] // the phones asked about the companion: not again each time the Wi-Fi drops
     private var stopping = false
@@ -74,7 +77,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         Phones.shared.open = { [self] in open($0) }
         Phones.shared.start()
         CompanionLink.shared.start()
-        dropped = Phones.shared.objectWillChange.receive(on: DispatchQueue.main).sink { [self] _ in dropNotice.update(over: window) }
+        dropped = Phones.shared.objectWillChange.merge(with: CompanionLink.shared.objectWillChange)
+            .receive(on: DispatchQueue.main).sink { [self] _ in
+                dropNotice.update(over: window)
+                MainActor.assumeIsolated {
+                    _ = showState()
+                    DebugLog.shared.noteStates()
+                }
+            }
         NSApp.activate()
         // Often the phone is already there: then the home would only flash
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [self] in if target == nil { showPhones(nil) } }
@@ -89,6 +99,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     @objc func showHelp(_ sender: Any?) { help.makeKeyAndOrderFront(nil) }
+
+    @objc func showDebug(_ sender: Any?) {
+        startStats()
+        debug.makeKeyAndOrderFront(nil)
+    }
 
     @MainActor @objc func addPhone(_ sender: Any?) {
         showPhones(nil)
@@ -154,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         (target, lastSerial, delayMeter) = (nil, nil, nil)
         captureAudio()
         Phones.shared.opened = nil
+        view.show(nil, of: "")
         turn?.end()
         titleBar.displayOff = nil
         titleBar.pinned = true
@@ -164,6 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func connect() {
         guard let target else { return }
+        triedAt = .now
         let session = session
         let last = lastSerial ?? target.id
         let serverFile = Bundle.main.resourceURL!.appendingPathComponent("scrcpy-server")
@@ -174,9 +191,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     guard session == self.session, !stopping else { return false }
                     self.phone = phone
                     lastSerial = phone.serial
+                    MainActor.assumeIsolated { DebugLog.shared.add("Video from \(phone.serial), \(phone.codec)") }
                     view.searching = false
+                    view.show(nil, of: target.phoneID)
                     phone.keepAwake(view.inUse)
-                    window.title = phone.name
+                    window.title = target.name
                     phone.watchKeyboard()
                     clipboard.start(phone)
                     titleBar.pinned = false
@@ -195,10 +214,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                         guard self.phone === phone else { return }
                         self.view.searching = silent
                         self.view.asleep = silent || asleep // a still picture would look like the phone
-                        self.window.title = silent ? "Reconnecting…" : phone.name
+                        self.window.title = silent ? "Reconnecting…" : target.name
                     }
                     phone.watchClipboard { self.clipboard.incoming($0, from: phone) }
-                    phone.plugKeyboard()
+                    DispatchQueue.global().async { phone.plugKeyboard() }
                     let meter = phone.hasPlayground ? DelayMeter(phone) : nil
                     DispatchQueue.main.async {
                         guard self.phone === phone else { return }
@@ -216,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                                 // Once, so a phone that refuses does not show the error at every connection
                                 if self.offered.insert(target.phoneID).inserted { Phones.shared.linkCompanion(target) }
                             } else if Companion.offers {
-                                self.offerCompanion(state, target, name: phone.name)
+                                self.offerCompanion(state, target, name: target.name)
                             }
                         }
                     }
@@ -377,6 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @MainActor private func disconnected(_ message: String, _ ended: Int) {
         guard !stopping, ended == session else { return }
         let lost = phone != nil
+        if lost { lostAt = .now }
+        if lost || lastSerial == nil { DebugLog.shared.add(message) }
         if lost, let target { CompanionLink.shared.renew(target.phoneID) }
         phone?.stop()
         phone = nil
@@ -384,8 +405,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         captureAudio()
         view.asleep = lastSerial != nil // the mascot waits with the user, over an old picture
         view.searching = true
-        // Android turns off Wireless debugging when it changes network, or restarts
-        window.title = lost ? "Reconnecting…" : "Is Wireless debugging on?"
         titleBar.pinned = true
         sideBars.forEach { $0.hide() }
         titleBar.displayOff = nil
@@ -394,7 +413,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             Phones.shared.notice = .init(.error, "The phone did not open", message)
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if ended == self.session { self.connect() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            guard ended == self.session else { return }
+            if let state = self.showState(), !state.isWorthATry(lost: -self.lostAt.timeIntervalSinceNow, tried: -self.triedAt.timeIntervalSinceNow) {
+                self.disconnected(message, ended)
+            } else {
+                self.connect()
+            }
+        }
+        showState()
+    }
+
+    /// While the phone which was in the window is not there
+    @MainActor @discardableResult private func showState() -> PhoneState? {
+        guard let target, lastSerial != nil, phone == nil else { return nil }
+        let state = Phones.shared.state(target.phoneID)
+        view.show(state, of: target.phoneID)
+        window.title = state.title
+        return state
     }
 
     @objc func toggleDisplay(_ sender: Any?) {
@@ -455,16 +491,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// Print the frame rate and the buffer every second, to compare with "scrcpy --print-fps"
     private func startStats() {
-        var last = 0
-        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [self] _ in
+        guard statistics == nil else { return }
+        var last = frames
+        statistics = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [self] _ in
             let renderer = view.videoLayer.sampleBufferRenderer
             let fps = frames - last
             last = frames
             let pacer = phone?.pacer.stats
             renderer.loadVideoPerformanceMetrics { metrics in
-                print("\(fps) fps, failed: \(renderer.status == .failed), dropped: \(metrics?.numberOfDroppedFrames ?? -1)"
+                let text = "\(fps) fps, failed: \(renderer.status == .failed), dropped: \(metrics?.numberOfDroppedFrames ?? -1)"
                     + "/\(metrics?.totalNumberOfFrames ?? -1), corrupted: \(metrics?.numberOfCorruptedFrames ?? -1), "
-                    + "buffer: \(Int((pacer?.buffer ?? 0) * 1000)) ms, late: \(pacer?.late ?? 0)")
+                    + "buffer: \(Int((pacer?.buffer ?? 0) * 1000)) ms, late: \(pacer?.late ?? 0)"
+                DispatchQueue.main.async { DebugLog.shared.video = self.phone == nil ? "no phone in the window" : text }
+                guard CommandLine.arguments.contains("--stats") else { return }
+                print(text)
                 fflush(stdout)
             }
         }

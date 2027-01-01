@@ -66,6 +66,61 @@ struct NoticeRow: View {
     }
 }
 
+/// What is missing to see the phone: in its window in place of its screen, and in the home
+struct PhoneStateView: View {
+    let phoneID: String
+    let state: PhoneState
+
+    /// The others have only the octopus of the window, which looks for the phone
+    static func explains(_ state: PhoneState) -> Bool { !state.mayConnect }
+
+    var body: some View {
+        if state == .unpaired(developerOptions: true) {
+            PairAgain(phoneID: phoneID)
+        } else {
+            VStack(spacing: 10) {
+                Mascot(pose: pose).frame(width: 144, height: 120).id(pose).accessibilityHidden(true)
+                Text(state.title).font(.title3.bold())
+                if !state.detail.isEmpty { Text(state.detail).foregroundStyle(.secondary) }
+                PhoneStateButton(phoneID: phoneID, state: state).buttonStyle(.borderedProminent).controlSize(.large)
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(24)
+            .tint(Theme.accent)
+        }
+    }
+
+    private var pose: MascotLayer.Pose {
+        switch state {
+        case .waking: .carrying
+        case .asking, .unpaired: .pointing
+        case .blocked: .fainted
+        default: .ready
+        }
+    }
+}
+
+/// What the user can do about it from the Mac, if anything
+struct PhoneStateButton: View {
+    let phoneID: String
+    let state: PhoneState
+    @ObservedObject private var phones = Phones.shared
+
+    var body: some View {
+        switch state {
+        case .ready, .connecting: button("Connect") { phones.connect(phoneID: phoneID) }.disabled(phones.busy)
+        case .debuggingOff: button("Connect") { phones.turnOn(phoneID) }
+        case .unpaired(true): button("Pair Again") { phones.pairing = .qr }
+        default: EmptyView()
+        }
+    }
+
+    private func button(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action).accessibilityLabel("\(title), \(phones.name(phoneID: phoneID))")
+    }
+}
+
 /// How to prepare a phone, in the home and in the help
 struct SetupGuide: View {
     var body: some View {
