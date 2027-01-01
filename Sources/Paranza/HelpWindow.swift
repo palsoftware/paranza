@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import SwiftUI
 
 /// The gestures and the keys, which cannot be seen on the phone, and how to prepare one

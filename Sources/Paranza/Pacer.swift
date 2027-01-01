@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import Foundation
 
 /// Wi-Fi delivers the frames in groups, with pauses in between. Hold them for a moment, to show

@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 palsoftware
+# SPDX-License-Identifier: GPL-3.0-only
+# With an additional term about the attribution: see NOTICE
 """Draw the icons of Paranza and of its Companion: two boats with one rope, side by side.
 
 Usage: icons/draw.py. It writes Resources/Paranza.icns and companion/res; then build both apps again.

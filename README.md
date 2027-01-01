@@ -6,7 +6,20 @@ hand. Read the [manifesto](MANIFESTO.md) for where this is going.
 A *paranza* is a pair of Neapolitan fishing boats pulling one net together: two hulls, one
 catch. Here they are your phone and your Mac.
 
-> **Status: early prototype.** It works, but it has only been tested on one phone
+## Download
+
+1. Download `Paranza-….zip` from the [latest release](https://github.com/palsoftware/paranza/releases/latest) and open it
+2. Drag Paranza into the Applications folder, and open it from there
+3. Follow its first window to connect your phone
+
+It needs a Mac with Apple silicon, macOS 14.4 or later, and an Android phone. There is nothing else to install: Paranza
+Companion, the app for the phone, is optional. With it the phone comes back by itself after a restart, and the clipboard is
+shared over Wi-Fi too.
+
+Once a day Paranza asks GitHub whether there is a new version, and offers to install it. Turn this off in the General settings,
+or look for it yourself with Check for Updates in the Paranza menu.
+
+> **Status: early prototype.** It works, but it has only been tested on two phones
 > (Android 16) and one Apple silicon Mac.
 
 ## What works
@@ -94,7 +107,7 @@ catch. Here they are your phone and your Mac.
 
 Not there yet: pinch to zoom, two phones open at the same time.
 
-## Requirements
+## Requirements to build it
 
 - macOS 14.4 or later
 - The Swift toolchain (`xcode-select --install`)
@@ -115,8 +128,12 @@ open Paranza.app
 
 To build it somewhere else, pass the folder: `./make_app.sh ~/Desktop`.
 
-The releases are made with `./make_app.sh --notarize`, which needs the certificate of the project. It signs the app, has
-it checked by Apple, and leaves a zip ready to download.
+The releases are made with `./make_app.sh --notarize`, which needs the certificate of the project and the key of the updates.
+It signs the app, has it checked by Apple, and leaves two files: the zip to download and `appcast.xml`, which tells the older
+versions about the new one. Both go in a release with the tag `v` and the version: without `appcast.xml`, nobody gets the update.
+Before the next one, raise `version` in the script and commit: the updates compare the number of commits.
+
+An app built without that certificate never looks for updates.
 
 Run the self-test with `Paranza.app/Contents/MacOS/Paranza --self-test`, and add
 `--stats` instead to print the frame rate and the buffer.
@@ -170,7 +187,8 @@ Remove it with `adb uninstall paranza.playground`.
 The app starts the unmodified [scrcpy](https://github.com/Genymobile/scrcpy) 5.2 server on
 the phone through adb. The server streams the screen as H.265, or H.264 if the phone has no
 hardware encoder for it, and receives input events.
-Everything on the Mac side is written in Swift with system frameworks only.
+Everything on the Mac side is written in Swift with system frameworks, plus [Sparkle](https://sparkle-project.org) for the
+updates of the app.
 
 | File | Role |
 |---|---|
@@ -206,6 +224,8 @@ Everything on the Mac side is written in Swift with system frameworks only.
 | `Placement.swift` | Size and position of the window |
 | `Turn.swift` | The phone which turns when it is rotated |
 | `SelfTest.swift` | The self-test |
+| `Support.swift` | Asks once whether to support Paranza on Ko-fi |
+| `Updates.swift` | Looks for the new versions of Paranza |
 | `SideBar.swift` | The keys which slide out of the edges of the phone |
 | `SettingsWindow.swift` | The settings, beside the phone |
 | `TitleBar.swift` | The bar which appears above the phone |
@@ -240,14 +260,24 @@ for changes.
 Debugging gives a computer broad access to your phone. Only authorize computers you own,
 and turn debugging off when you don't need it.
 
+## Support
+
+Paranza is free, and complete for everybody. If you like it, you can [support it on Ko-fi](https://ko-fi.com/palsoftware).
+
+Paranza is open source, but not open to contributions: pull requests and issues are closed, and no support is promised.
+
 ## License
 
-Copyright 2026 palsoftware. Paranza is free software under the [GNU General Public License, version 3](LICENSE).
+Originally created by palsoftware. Copyright 2026 palsoftware. Paranza is free software under the
+[GNU General Public License, version 3](LICENSE), with one [additional term](NOTICE): whoever shares a modified version must
+keep "Originally created by palsoftware" in its README and in its About panel. Please give it another name and another icon too,
+so nobody takes it for this one.
 
 It contains parts by others, under the Apache License 2.0. `Resources/scrcpy-server` is part of scrcpy, copyright
 Genymobile and Romain Vimont, with its license in `Resources/LICENSE-scrcpy`. The icons of the shortcuts are Material
 Icons by Google.
-The app also contains adb, by the Android Open Source Project, with its notices in `LICENSE-adb`.
+The app also contains adb, by the Android Open Source Project, with its notices in `LICENSE-adb`,
+and Sparkle, under the MIT license, in `LICENSE-Sparkle`.
 
 Paranza is not affiliated with Google, Genymobile or the scrcpy project. Android is a
 trademark of Google LLC.

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import CoreGraphics
 import Foundation
 
@@ -365,6 +369,12 @@ enum Adb {
     }
 
     static func start() throws {
+        // After an update the server of the version before is still running, and macOS keeps it out of the network
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        if UserDefaults.standard.string(forKey: "adbBuild") != build {
+            try launch("kill-server").waitUntilExit()
+            UserDefaults.standard.set(build, forKey: "adbBuild")
+        }
         // No pipe here: the adb daemon would keep it open forever
         try launch("start-server").waitUntilExit()
     }

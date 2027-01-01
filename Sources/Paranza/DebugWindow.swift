@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import SwiftUI
 
 /// What has happened between Paranza and the phones, for the debug window. Only in memory.

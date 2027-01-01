@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 package it.palsoftware.paranza;
 
 /** Who turned Wireless debugging off: the user, or Android by itself? Without Android here, so build.sh tests it on the Mac. */

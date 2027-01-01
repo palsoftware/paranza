@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 palsoftware
+# SPDX-License-Identifier: GPL-3.0-only
+# With an additional term about the attribution: see NOTICE
 # Build Resources/notify.jar. Needed only after a change to Notify.java.
 # Needs the Android SDK (ANDROID_HOME) and a JDK 17 or later (JAVA_HOME).
 set -euo pipefail

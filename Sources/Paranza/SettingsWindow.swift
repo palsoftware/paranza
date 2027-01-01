@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import SwiftUI
 
 /// Opens beside the phone, to try a value on it while changing it
@@ -85,6 +89,7 @@ private struct GeneralPane: View {
     @ObservedObject private var phones = Phones.shared
     @ObservedObject private var link = CompanionLink.shared
     @State private var clipboardBlocked = ClipboardSync.blocked
+    @State private var updates = Updates.controller?.updater.automaticallyChecksForUpdates ?? false
 
     var body: some View {
         Form {
@@ -122,6 +127,10 @@ private struct GeneralPane: View {
                     Text("Keyboard shortcuts")
                     Text("Space for home, Backspace for back, N for the notifications and R for the recent apps, while you are not writing on the phone.")
                 }
+            }
+            if let updater = Updates.controller?.updater {
+                Toggle("Look for new versions of Paranza", isOn: $updates)
+                    .onChange(of: updates) { updater.automaticallyChecksForUpdates = updates }
             }
         }
         // Back from System Settings

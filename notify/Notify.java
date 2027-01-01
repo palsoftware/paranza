@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;

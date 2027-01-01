@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import AppKit
 import Combine
 import CoreMedia
@@ -77,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         Phones.shared.open = { [self] in open($0) }
         Phones.shared.start()
         CompanionLink.shared.start()
+        _ = MainActor.assumeIsolated { Updates.controller } // starts to look for updates
         dropped = Phones.shared.objectWillChange.merge(with: CompanionLink.shared.objectWillChange)
             .receive(on: DispatchQueue.main).sink { [self] _ in
                 dropNotice.update(over: window)
@@ -97,6 +102,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         home.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
+
+    @objc func openSupportPage(_ sender: Any?) { Support.openPage() }
+
+    @MainActor @objc func checkForUpdates(_ sender: Any?) { Updates.controller?.checkForUpdates(sender) }
 
     @objc func showHelp(_ sender: Any?) { help.makeKeyAndOrderFront(nil) }
 
@@ -380,6 +389,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.title = fullScreen ? "Exit Full Screen" : "Enter Full Screen"
             return view.landscape || fullScreen
         case #selector(sendShortcut): return phone != nil
+        case #selector(checkForUpdates):
+            item.isHidden = Updates.controller == nil
+            return Updates.controller?.updater.canCheckForUpdates == true
         case #selector(sendFiles), #selector(installCompanion): return receiver != nil
         default: break
         }
@@ -485,6 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowWillMiniaturize(_ notification: Notification) { titleBar.hide() } // from the menu too
 
     func windowWillClose(_ notification: Notification) {
+        let worked = phone != nil && view.videoSize != nil && !view.searching // closed by the user, not by a lost connection
         leavePhone()
         (fullScreen, canLeaveFullScreen) = (false, false) // it may be closed from the home
         view.fullScreenButton.setFullScreen(false)
@@ -494,6 +507,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         settings.close()
         showPhones(nil) // the app quits with its last window
+        if worked { DispatchQueue.main.async { [self] in Support.askOnce(over: home) } }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

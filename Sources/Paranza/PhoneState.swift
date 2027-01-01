@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 /// How a phone is for Paranza now. Decided only here: the windows show it, and do not guess it.
 enum PhoneState: Equatable {
     case connected

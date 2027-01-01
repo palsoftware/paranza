@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 palsoftware
+# SPDX-License-Identifier: GPL-3.0-only
+# With an additional term about the attribution: see NOTICE
 # Build Resources/companion.apk. Needed only after a change to the companion app.
 # For a test: PARANZA_KEY=none DEBUG=1 OUT=/tmp/companion.apk companion/build.sh
 # Needs the Android SDK (ANDROID_HOME) and a JDK 17 or later (JAVA_HOME).

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import AppKit
 
 /// Paranza, File, Edit, View, Phone, Window and Help, in the order of every app.
@@ -23,6 +27,8 @@ enum MainMenu {
         for menu in [
             menu("Paranza", [
                 item("About Paranza", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+                item("Support Paranza…", #selector(AppDelegate.openSupportPage)),
+                item("Check for Updates…", #selector(AppDelegate.checkForUpdates)),
                 .separator(),
                 item("Settings…", #selector(AppDelegate.showSettings), ","),
                 .separator(),

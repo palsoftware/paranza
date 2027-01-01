@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import Foundation
 
 /// A phone as adb sees it. The same phone is there twice when it has both the cable and the Wi-Fi.

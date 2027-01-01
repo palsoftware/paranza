@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 palsoftware
+# SPDX-License-Identifier: GPL-3.0-only
+# With an additional term about the attribution: see NOTICE
 # Build the test app without Gradle, and install it on the connected phone with "--install".
 # Needs the Android SDK (ANDROID_HOME) and a JDK 17 or later (JAVA_HOME).
 set -euo pipefail

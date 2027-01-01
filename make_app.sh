@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 palsoftware
+# SPDX-License-Identifier: GPL-3.0-only
+# With an additional term about the attribution: see NOTICE
 # Build "Paranza.app" in the given folder (default: this one).
 # Usage: ./make_app.sh [--notarize] [folder]
-# --notarize is for a release: Apple checks the app, and a zip to download is left beside it. It needs the certificate, and
-# once: xcrun notarytool store-credentials paranza
+# --notarize is for a release: Apple checks the app, and the two files of the release are left beside it: the zip to download,
+# and appcast.xml, which tells the older versions about it. It needs the certificate, the key of the updates in the
+# keychain (generate_keys --account paranza, of Sparkle), and once: xcrun notarytool store-credentials paranza
 set -euo pipefail
 version=0.1.0 # tag the commit as v$version when it is released
 team=LPSNU2T648 # who signs the releases
+update_key=/l73O+CjuMJrjI1cXMLuewVfNYlFcFbOlJVfYeMp/1o= # the public half: the app accepts only the updates signed with the other one
+releases=https://github.com/palsoftware/paranza/releases
 notarize=
 if [ "${1:-}" = --notarize ]; then notarize=1; shift; fi
 cd "$(dirname "$0")"
@@ -28,7 +34,18 @@ app="$out/Paranza.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 rm -f "$app/MacOS/Paranza" # unlink first: overwriting would crash a running instance
 cp .build/release/Paranza "$app/MacOS/"
-cp LICENSE Resources/* "$app/Resources/"
+cp LICENSE NOTICE Resources/* "$app/Resources/"
+# Without its XPC services, which are only for apps in the sandbox
+sparkle="$app/Frameworks/Sparkle.framework"
+rm -rf "$sparkle"
+ditto .build/release/Sparkle.framework "$sparkle"
+rm -rf "$sparkle/XPCServices" "$sparkle/Versions/B/XPCServices"
+cp .build/checkouts/Sparkle/LICENSE "$app/Resources/LICENSE-Sparkle"
+# Only the app of the project updates itself: one signed by others would be replaced with it
+updates=
+[ "$sign" = - ] || updates="<key>SUFeedURL</key><string>$releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>$update_key</string>
+    <key>SUEnableAutomaticChecks</key><true/>"
 if [ -n "$adb" ]; then
     # Only a new one: its server may be running, and macOS may keep it out of the network once replaced
     cmp -s "$adb" "$app/Resources/adb" || { rm -f "$app/Resources/adb" && cp "$adb" "$app/Resources/adb"; }
@@ -52,6 +69,8 @@ cat > "$app/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>LSMinimumSystemVersion</key><string>14.4</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSHumanReadableCopyright</key><string>Originally created by palsoftware. Copyright © 2026 palsoftware. Free software under the GNU General Public License, version 3.</string>
+    $updates
     <key>NSLocalNetworkUsageDescription</key><string>Used to find your phone on the Wi-Fi network.</string>
     <key>NSBonjourServices</key>
     <array>
@@ -65,10 +84,15 @@ PLIST
 # adb keeps the signature of Google. Only a release needs the time of Apple's server, which needs the network
 timestamp=--timestamp=none
 [ -z "$notarize" ] || timestamp=--timestamp
-codesign --force --options runtime "$timestamp" -s "$sign" "$out/Paranza.app"
+# The hardened runtime loads only libraries of the same team, and without a certificate there is no team
+runtime=(--options runtime)
+[ "$sign" != - ] || runtime=()
+for code in "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app" "$sparkle" "$out/Paranza.app"; do # from the inside
+    codesign --force ${runtime[@]+"${runtime[@]}"} "$timestamp" -s "$sign" "$code"
+done
 
 [ -n "$notarize" ] || exit 0
-codesign --verify --strict "$out/Paranza.app"
+codesign --verify --strict --deep "$out/Paranza.app"
 upload="$(mktemp -d)"
 trap 'rm -rf "$upload"' EXIT
 ditto -c -k --keepParent "$out/Paranza.app" "$upload/Paranza.zip"
@@ -78,4 +102,7 @@ spctl --assess --verbose "$out/Paranza.app"
 zip="$out/Paranza-$version.zip"
 rm -f "$zip"
 ditto -c -k --keepParent "$out/Paranza.app" "$zip"
-echo "Built $zip"
+mkdir "$upload/feed" && cp "$zip" "$upload/feed/"
+.build/artifacts/sparkle/Sparkle/bin/generate_appcast --account paranza --download-url-prefix "$releases/download/v$version/" \
+    -o "$out/appcast.xml" "$upload/feed"
+echo "Built $zip and $out/appcast.xml: both go in the release v$version"

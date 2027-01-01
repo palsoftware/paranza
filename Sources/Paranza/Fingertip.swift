@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import AppKit
 
 /// Lets the fingertip leave the phone, as a real finger would: a transparent window over the

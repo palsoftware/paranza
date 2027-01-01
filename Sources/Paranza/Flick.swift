@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import Foundation
 
 /// Measures a gesture of the trackpad: how long, how far, and how fast the fingers leave it

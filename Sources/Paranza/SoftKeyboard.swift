@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import Foundation
 
 /// Tells whether the keyboard of Android is open, asking a shell which waits on the phone: about

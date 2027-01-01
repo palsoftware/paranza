@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import AppKit
 
 /// The phones around this Mac: finds them, pairs them, connects them again, and sends them files

@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import AppKit
 
 /// An 8-bit octopus. It covers the video while the phone sleeps: it dozes, then wakes up and waves.

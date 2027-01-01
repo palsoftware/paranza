@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import AVFoundation
 
 /// While it lasts, the sound of the phone plays on the Mac and not on the phone

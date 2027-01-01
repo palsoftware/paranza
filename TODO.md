@@ -1,5 +1,11 @@
 # To do
 
+## Before going public
+
+- [ ] On GitHub, turn off pull requests, issues and projects, and turn on Sponsorships for the Ko-fi button
+- [ ] Make the first release with `./make_app.sh --notarize`, and try its zip on a Mac which has never seen Paranza
+- [ ] With the repository public, look for updates from the app: the address must answer
+
 ## One clipboard for the Mac and the phone
 
 As between an iPhone and a Mac: copy on one, paste on the other, with nothing to press in between.

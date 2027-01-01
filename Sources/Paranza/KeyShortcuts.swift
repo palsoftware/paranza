@@ -1,3 +1,7 @@
+// Copyright (C) 2026 palsoftware
+// SPDX-License-Identifier: GPL-3.0-only
+// With an additional term about the attribution: see NOTICE
+
 import Foundation
 
 /// Some keys are shortcuts, but only while the keyboard of Android is closed: otherwise the user is
