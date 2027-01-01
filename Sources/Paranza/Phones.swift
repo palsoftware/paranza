@@ -127,6 +127,7 @@ final class Phones: ObservableObject {
             }
         }
         devices = list.filter { !$0.wireless || $0.state != .online || chosen[$0.phoneID] == $0.id }
+        for phoneID in chosen.keys { CompanionLink.shared.reached(phoneID) }
         rememberServices()
         if !busy, !online.isEmpty, !wasOnline || notice?.level == .error { (notice, pairedHost, attempts) = (nil, nil, [:]) }
         schedule()
@@ -194,6 +195,9 @@ final class Phones: ObservableObject {
             self.connect(endpoint, alone: true)
         }
     }
+
+    /// Over the Wi-Fi, now
+    func reaches(_ phoneID: String) -> Bool { online.contains { $0.phoneID == phoneID && $0.wireless } }
 
     /// Paranza would connect this phone again, if only its Wireless debugging were on
     func misses(_ phoneID: String) -> Bool {

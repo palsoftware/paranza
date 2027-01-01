@@ -9,6 +9,10 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.database.ContentObserver;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.os.Handler;
@@ -53,7 +57,13 @@ public class Link extends Service {
     private final Semaphore places = new Semaphore(8); // also for who has not said its secret yet
     private final Map<String, Mac> macs = new ConcurrentHashMap<>();
     private final ContentObserver observer = new ContentObserver(handler) {
-        @Override public void onChange(boolean self) { tellState(); }
+        @Override public void onChange(boolean self) {
+            Debugging.changed(Link.this);
+            tellState();
+        }
+    };
+    private final ConnectivityManager.NetworkCallback wifi = new ConnectivityManager.NetworkCallback() {
+        @Override public void onLost(Network network) { Debugging.wifiLost(Link.this); }
     };
     private SSLServerSocket server;
     private NsdManager.RegistrationListener announcement;
@@ -81,12 +91,15 @@ public class Link extends Service {
         }
         started = true;
         getContentResolver().registerContentObserver(Settings.Global.getUriFor(Debugging.SETTING), false, observer);
+        getSystemService(ConnectivityManager.class).registerNetworkCallback(
+            new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifi, handler);
         workers.execute(this::listen);
         return START_STICKY;
     }
 
     @Override public void onDestroy() {
         getContentResolver().unregisterContentObserver(observer);
+        if (started) getSystemService(ConnectivityManager.class).unregisterNetworkCallback(wifi);
         handler.removeCallbacksAndMessages(null);
         if (announcement != null) getSystemService(NsdManager.class).unregisterService(announcement);
         close(server);
@@ -176,6 +189,7 @@ public class Link extends Service {
             while (true) {
                 String ask = new JSONObject(readLine(input)).optString("ask");
                 if (ask.equals("debugging")) handler.post(() -> Debugging.turnOn(this));
+                else if (ask.equals("reached")) Debugging.reached(this);
                 else mac.write(state()); // also for what only a newer Paranza knows
             }
         } catch (IOException | JSONException e) {
@@ -198,7 +212,7 @@ public class Link extends Service {
 
     private JSONObject state() throws JSONException {
         return new JSONObject().put("version", version())
-            .put("debugging", Debugging.isOn(this)).put("restarted", Debugging.isOffSinceBoot(this));
+            .put("debugging", Debugging.isOn(this)).put("restarted", Debugging.isOffByItself(this));
     }
 
     private long version() {

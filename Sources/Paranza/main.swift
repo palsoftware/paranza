@@ -185,10 +185,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     return true
                 }
                 if accepted {
+                    var asleep = false, silent = false // only on the main thread
                     phone.watchScreen { awake in
-                        if self.phone === phone { self.view.asleep = !awake }
+                        asleep = !awake
+                        if self.phone === phone, !silent { self.view.asleep = asleep }
                     }
-                    phone.watchConnection()
+                    phone.watchConnection { now in
+                        silent = now
+                        guard self.phone === phone else { return }
+                        self.view.searching = silent
+                        self.view.asleep = silent || asleep // a still picture would look like the phone
+                        self.window.title = silent ? "Reconnecting…" : phone.name
+                    }
                     phone.watchClipboard { self.clipboard.incoming($0, from: phone) }
                     phone.plugKeyboard()
                     let meter = phone.hasPlayground ? DelayMeter(phone) : nil
@@ -369,6 +377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @MainActor private func disconnected(_ message: String, _ ended: Int) {
         guard !stopping, ended == session else { return }
         let lost = phone != nil
+        if lost, let target { CompanionLink.shared.renew(target.phoneID) }
         phone?.stop()
         phone = nil
         clipboard.stop()

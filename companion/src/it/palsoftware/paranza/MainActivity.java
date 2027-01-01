@@ -1,6 +1,7 @@
 package it.palsoftware.paranza;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.database.ContentObserver;
 import android.os.Bundle;
 import android.os.Handler;
@@ -13,7 +14,7 @@ import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.TextView;
 
-/** What is on, and whether Paranza is there. After a restart, opening this screen turns Wireless debugging on. */
+/** What is on, and whether Paranza is there. When it went off by itself, opening this screen turns Wireless debugging on. */
 public class MainActivity extends Activity {
     private static final int ON = 1, OFF = 2;
     // Android may answer later: it asks about a new network, and turns it off again without a Wi-Fi
@@ -37,9 +38,9 @@ public class MainActivity extends Activity {
             choice.setText(id == ON ? "On" : "Wireless Debugging Off");
             choice.setTextSize(18);
             choice.setMinHeight(2 * space);
+            choice.setOnClickListener(view -> choose(view.getId())); // not the group: it also tells what we show
             choices.addView(choice);
         }
-        choices.setOnCheckedChangeListener((view, id) -> choose(id));
         status = new TextView(this);
         status.setTextSize(20);
         status.setGravity(Gravity.CENTER);
@@ -50,7 +51,7 @@ public class MainActivity extends Activity {
         setContentView(page);
         getContentResolver().registerContentObserver(Settings.Global.getUriFor(Debugging.SETTING), false, observer);
         Link.onChange = this::update;
-        if (Debugging.isOffSinceBoot(this)) Debugging.turnOn(getApplicationContext());
+        if (Debugging.isOffByItself(this)) Debugging.turnOn(getApplicationContext());
         update();
     }
 
@@ -63,8 +64,14 @@ public class MainActivity extends Activity {
     private int chosen() { return Debugging.isOn(this) || Debugging.isBusy() ? ON : OFF; }
 
     private void choose(int id) {
-        if (id < ON || id == chosen()) return; // only shown, as when Android changed it
-        if (id == ON) Debugging.turnOn(getApplicationContext()); else Debugging.turnOff(getApplicationContext());
+        if (id == chosen()) return;
+        if (id == ON) {
+            Debugging.turnOn(getApplicationContext());
+            // Android lets only the user turn on the Wi-Fi: this panel has its switch
+            if (!Debugging.hasWifi(this)) startActivity(new Intent(Settings.Panel.ACTION_WIFI));
+        } else {
+            Debugging.turnOff(getApplicationContext());
+        }
         update();
     }
 
@@ -75,6 +82,7 @@ public class MainActivity extends Activity {
         choices.check(chosen());
         status.setText(!allowed ? "Connect this phone to Paranza on your Mac."
             : chosen() == OFF ? "Paranza cannot open this phone over the Wi-Fi."
+            : Debugging.isBusy() && !Debugging.hasWifi(this) ? "Connect this phone to your Wi-Fi."
             : Debugging.isBusy() ? "Turning on Wireless debugging…"
             : mac == null ? "Ready for Paranza." : "Connected to Paranza on " + mac + ".");
     }

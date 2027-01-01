@@ -177,25 +177,31 @@ final class Phone {
     }
 
     /// When the phone leaves the Wi-Fi, nobody tells: the picture just stays still. So ask a shell to
-    /// repeat a byte every 5 seconds, and give up after two without an answer.
-    func watchConnection() {
+    /// repeat a byte every second: after 3 without an answer tell the user, after 6 give up.
+    /// onSilence: on the main thread, true when it starts and false if the phone answers again
+    func watchConnection(onSilence: @escaping (Bool) -> Void) {
         _ = fcntl(echo.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         let answers = Pipe()
         answers.fileHandleForReading.readabilityHandler = { [weak self] handle in
             if handle.availableData.isEmpty { handle.readabilityHandler = nil }
-            self?.beats.async { self?.missedEchoes = 0 }
+            self?.beats.async {
+                guard let self else { return }
+                if self.missedEchoes >= 3 { DispatchQueue.main.async { onSilence(false) } }
+                self.missedEchoes = 0
+            }
         }
         guard (try? Adb.launch("-s", serial, "shell", "cat", input: echo, output: answers)) != nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: beats)
-        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            if missedEchoes == 2 {
+            if missedEchoes == 6 {
                 echoTimer?.cancel()
                 _ = try? Adb.run("disconnect", serial) // adb still believes in it
                 shutdown(socket, SHUT_RDWR) // the video reader reports the disconnection
             } else if (try? echo.fileHandleForWriting.write(contentsOf: [10])) != nil {
                 missedEchoes += 1
+                if missedEchoes == 3 { DispatchQueue.main.async { onSilence(true) } }
             } // else the shell has ended: the connection too, or there is nothing left to ask
         }
         timer.resume()

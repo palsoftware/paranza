@@ -29,7 +29,7 @@ final class CompanionLink: ObservableObject {
     struct State: Codable, Equatable {
         let version: Int
         let debugging: Bool
-        let restarted: Bool // off because of a restart, not because of the user
+        let restarted: Bool // off because of a restart or of the Wi-Fi, not because of the user
     }
 
     private struct Store: Codable {
@@ -127,6 +127,18 @@ final class CompanionLink: ObservableObject {
         }
     }
 
+    /// Wireless debugging works: the companion can stop trying
+    func reached(_ phoneID: String) {
+        for pair in store.pairs where pair.phoneID == phoneID && states[phoneID] != nil {
+            if let talk = talks[pair.id] { send(["ask": "reached"], talk) }
+        }
+    }
+
+    /// adb has just lost the phone: this link is probably dead too, and would notice it only after a minute
+    func renew(_ phoneID: String) {
+        for pair in store.pairs where pair.phoneID == phoneID && talks[pair.id] != nil { lost(pair) }
+    }
+
     private func add(_ pair: Pair) {
         store.pairs.removeAll { $0.phoneID == pair.phoneID || $0.id == pair.id }
         store.pairs.append(pair)
@@ -158,7 +170,7 @@ final class CompanionLink: ObservableObject {
         // It also gives up on a connection which never gets ready
         talk.watch = Task { [weak self, weak talk] in
             talk?.answered = false
-            try? await Task.sleep(for: .seconds(15))
+            try? await Task.sleep(for: .seconds(8))
             while !Task.isCancelled, let self, let talk {
                 guard talk.answered else { return self.lost(pair) }
                 talk.answered = false
@@ -196,7 +208,10 @@ final class CompanionLink: ObservableObject {
                     talk.answered = true
                     let isNew = self.states[pair.phoneID] == nil
                     if self.states[pair.phoneID] != state { self.states[pair.phoneID] = state }
-                    if isNew { self.tell(pair.phoneID) }
+                    if isNew {
+                        self.tell(pair.phoneID)
+                        if Phones.shared.reaches(pair.phoneID) { self.reached(pair.phoneID) }
+                    }
                     if !state.debugging, state.restarted, Phones.shared.misses(pair.phoneID) { self.send(["ask": "debugging"], talk) }
                 }
                 if ended || error != nil || talk.received.count > 4096 { self.lost(pair) } else { self.receive(pair, talk) }
