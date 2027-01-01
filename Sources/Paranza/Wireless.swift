@@ -18,6 +18,8 @@ struct WirelessEndpoint: Identifiable, Hashable {
 
     var id: String { "\(service).\(kind.rawValue)" } // how adb calls it too
     var address: String { "\(host):\(port)" }
+    /// The same after Wireless debugging is turned off and on, when the network may add " (2)" to the name
+    var phone: String { "\(service.replacing(#/ \(\d+\)$/#, with: "")).\(kind.rawValue)" }
 
     func matches(_ device: Device) -> Bool {
         kind == .connect && (device.id == address || (!service.isEmpty && (device.id == id || device.id == id + ".")))

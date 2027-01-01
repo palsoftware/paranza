@@ -91,6 +91,7 @@ class DropWindow: NSWindow {
 final class DropNotice: NSWindow {
     private var hide: Task<Void, Never>?
     private var last: Phones.Notice?
+    private var lastCompanion: Phones.Notice?
     private var wasDropping = false
 
     init() {
@@ -107,14 +108,20 @@ final class DropNotice: NSWindow {
     /// At every change of the phones, even if nothing is dropped or sent
     func update(over phone: NSWindow) {
         let (transfer, dropping) = (Phones.shared.transfer, Phones.shared.dropping === phone)
-        guard transfer != last || dropping != wasDropping else { return }
+        let companion = Phones.shared.companion
+        guard transfer != last || companion != lastCompanion || dropping != wasDropping else { return }
         let news = transfer != last
-        (last, wasDropping) = (transfer, dropping)
+        (last, lastCompanion, wasDropping) = (transfer, companion, dropping)
         if dropping || transfer?.level == .working {
             show(over: phone)
         } else if news, let transfer {
+            Phones.shared.companion = nil // the files matter more
+            lastCompanion = nil
             show(over: phone)
             hide(after: transfer.level == .success ? 3 : 8)
+        } else if companion != nil {
+            show(over: phone)
+            hide(after: 3)
         } else {
             hide(after: 0) // the files went away without being dropped
         }
@@ -134,6 +141,8 @@ final class DropNotice: NSWindow {
             guard !Task.isCancelled, let self else { return }
             self.parent?.removeChildWindow(self)
             self.orderOut(nil)
+            self.lastCompanion = nil
+            Phones.shared.companion = nil
         }
     }
 
@@ -146,7 +155,15 @@ final class DropNotice: NSWindow {
                 ? Phones.Notice(.info, "Drop to send to the phone", "Files go to Download › Paranza, and APKs are installed.")
                 : phones.transfer
             VStack { // at the top: at the bottom Android asks to confirm an installation, and it does not wait
-                if let notice {
+                if !dropping, phones.transfer?.level != .working, let companion = phones.companion {
+                    HStack(spacing: 8) {
+                        Mascot(pose: companion.pose).frame(width: 24, height: 20).id(companion.pose).accessibilityHidden(true)
+                        Text(companion.title).font(.callout)
+                    }
+                    .padding(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 14))
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .opacity(0.8)
+                } else if let notice {
                     NoticeRow(notice: notice, pose: notice.pose)
                         .padding(14)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))

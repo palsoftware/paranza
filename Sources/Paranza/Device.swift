@@ -19,7 +19,9 @@ struct Device: Identifiable, Hashable {
     /// The answer of "host:track-devices-l"
     static func parse(_ list: String) -> [Device] {
         list.split(separator: "\n").compactMap { line in
-            let parts = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            // "adb-1234-abcd (2)._adb-tls-connect._tcp": when the network still remembers the one before
+            guard let start = line.prefixMatch(of: #/(\S+ \(\d+\)\S*|\S+)\s+/#) else { return nil }
+            let parts = [String(start.1)] + line[start.range.upperBound...].split(whereSeparator: \.isWhitespace).map(String.init)
             guard parts.count >= 2 else { return nil }
             let model = parts.first { $0.hasPrefix("model:") }?.dropFirst(6).replacingOccurrences(of: "_", with: " ")
             let state: State = switch parts[1] {

@@ -25,8 +25,12 @@ final class Debugging {
 
     static boolean isOn(Context context) {
         boolean on = Settings.Global.getInt(context.getContentResolver(), SETTING, 0) == 1;
-        if (on) Pairing.store(context).edit().putInt("seenOn", boot(context)).apply();
+        if (on) remember(context);
         return on;
+    }
+
+    private static void remember(Context context) {
+        Pairing.store(context).edit().putInt("seenOn", boot(context)).apply();
     }
 
     /** Off because the phone restarted, and not because the user turned it off */
@@ -58,10 +62,20 @@ final class Debugging {
             handler.postDelayed(() -> restartOnceOn(context, seconds - 1), 1000);
         } else {
             busy = false;
+            if (Link.onChange != null) Link.onChange.run();
         }
     }
 
-    static void restart(Context context) {
+    /** Until the user turns it on again, or the phone restarts */
+    static void turnOff(Context context) {
+        if (!isAllowed(context)) return;
+        handler.removeCallbacksAndMessages(null); // it may be about to turn it on
+        busy = false;
+        remember(context); // then Paranza leaves it off
+        write(context, false);
+    }
+
+    private static void restart(Context context) {
         if (busy || !isAllowed(context)) return;
         busy = true;
         write(context, false);

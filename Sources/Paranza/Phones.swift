@@ -40,6 +40,7 @@ final class Phones: ObservableObject {
     @Published private(set) var pairedHost: String? // paired, but its port is unknown: the user has to write it
     @Published var notice: Notice?
     @Published var transfer: Notice?
+    @Published var companion: Notice? // it came or went, for a few seconds
     @Published var pairing: Pairing? { didSet { schedule() } } // the sheet
     @Published var opened: String? // the phoneID of the phone in the window
     @Published var chosen: String? // in the home, when there are several
@@ -143,11 +144,11 @@ final class Phones: ObservableObject {
         get { Set(defaults.stringArray(forKey: "wirelessPhones") ?? []) }
         set { if newValue != known { defaults.set(newValue.sorted(), forKey: "wirelessPhones") } }
     }
-    func isKnown(_ endpoint: WirelessEndpoint) -> Bool { known.contains(endpoint.id) }
+    func isKnown(_ endpoint: WirelessEndpoint) -> Bool { known.contains(endpoint.phone) }
 
     /// On the network a phone has only a code: its name is the one of the last time it was connected
     func name(_ endpoint: WirelessEndpoint) -> String {
-        names[endpoint.id] ?? (isKnown(endpoint) ? "Paired phone" : endpoint.service)
+        names[endpoint.phone] ?? (isKnown(endpoint) ? "Paired phone" : endpoint.service)
     }
     private var names: [String: String] {
         get { defaults.dictionary(forKey: "wirelessNames") as? [String: String] ?? [:] }
@@ -157,8 +158,8 @@ final class Phones: ObservableObject {
     private func rememberServices() {
         for endpoint in connections {
             guard let device = all.first(where: { $0.state == .online && endpoint.matches($0) }) else { continue }
-            known.insert(endpoint.id)
-            names[endpoint.id] = device.name
+            known.insert(endpoint.phone)
+            names[endpoint.phone] = device.name
         }
     }
 
@@ -175,7 +176,7 @@ final class Phones: ObservableObject {
         guard !sheet, !devices.contains(where: { $0.state == .online }) else { return nil }
         return endpoints
             .filter { endpoint in
-                known.contains(endpoint.id) && !suspended.contains(endpoint.id)
+                known.contains(endpoint.phone) && !suspended.contains(endpoint.phone)
                     && !devices.contains { $0.state == .unauthorized && endpoint.matches($0) }
             }
             .min { attempts[$0.address, default: 0] < attempts[$1.address, default: 0] }
@@ -203,7 +204,7 @@ final class Phones: ObservableObject {
     /// Until the user connects it again
     func disconnect(_ device: Device) {
         let same = all.filter { $0.wireless && $0.phoneID == device.phoneID }
-        suspended.formUnion(connections.filter { endpoint in same.contains(where: endpoint.matches) }.map(\.id))
+        suspended.formUnion(connections.filter { endpoint in same.contains(where: endpoint.matches) }.map(\.phone))
         retry?.cancel()
         DispatchQueue.global().async { for device in same { _ = try? Adb.run("disconnect", device.id) } }
         notice = Notice(.info, "\(device.name) is disconnected", "It stays so until you connect it again.")
@@ -214,7 +215,7 @@ final class Phones: ObservableObject {
     func clearNotice() { if !busy { (notice, pairedHost) = (nil, nil) } }
 
     func cancel() {
-        if let target { suspended.insert(target.id) }
+        if let target { suspended.insert(target.phone) }
         action?.cancel()
         mayOpenAlone = false // adb goes on, and may still connect
         (action, target, busy) = (nil, nil, false)
@@ -237,7 +238,7 @@ final class Phones: ObservableObject {
     private func perform(_ endpoint: WirelessEndpoint, code: String?, alone: Bool) {
         guard !busy else { return }
         retry?.cancel()
-        if !alone { suspended.remove(endpoint.id) }
+        if !alone { suspended.remove(endpoint.phone) }
         (busy, pairedHost, target) = (true, nil, endpoint)
         notice = Notice(.working, code == nil ? "Connecting…" : "Pairing…", endpoint.address)
         action = Task { [weak self] in

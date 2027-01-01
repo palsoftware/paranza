@@ -90,7 +90,8 @@ public class Link extends Service {
         handler.removeCallbacksAndMessages(null);
         if (announcement != null) getSystemService(NsdManager.class).unregisterService(announcement);
         close(server);
-        for (Mac mac : macs.values()) close(mac.socket);
+        // TLS says goodbye over the network, which Android forbids on the main thread
+        new Thread(() -> { for (Mac mac : macs.values()) close(mac.socket); }).start();
         workers.shutdownNow();
         connectedTo = null;
         super.onDestroy();
@@ -156,12 +157,16 @@ public class Link extends Service {
     private void talk(Socket socket) {
         String id = null;
         Mac mac = null;
+        // The time of each read is not enough: one could send a byte at a time, and keep all the places
+        Runnable late = () -> workers.execute(() -> close(socket));
+        handler.postDelayed(late, 2 * HELLO);
         try {
             socket.setSoTimeout(HELLO);
             InputStream input = new BufferedInputStream(socket.getInputStream());
             JSONObject hello = new JSONObject(readLine(input));
             id = hello.getString("mac");
             if (!Pairing.accepts(this, id, hello.getString("secret"))) throw new IOException("not paired");
+            handler.removeCallbacks(late);
             socket.setSoTimeout(SILENCE);
             mac = new Mac(socket, hello.optString("name", "Mac"));
             Mac old = macs.put(id, mac);
@@ -176,6 +181,7 @@ public class Link extends Service {
         } catch (IOException | JSONException e) {
             Log.i(TAG, "connection ended: " + e.getMessage());
         } finally {
+            handler.removeCallbacks(late);
             close(socket);
             if (mac != null && macs.remove(id, mac)) showConnection();
         }

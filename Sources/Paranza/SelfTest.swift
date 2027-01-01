@@ -123,6 +123,9 @@ func selfTest() {
 
     let list = "a1\tunauthorized usb:1 transport_id:1\nadb-x-y._adb-tls-connect._tcp device model:Some_Phone transport_id:3\n"
     var phones = Device.parse(list)
+    let renamed = Device.parse("adb-1-x (3)._adb-tls-connect._tcp device product:p model:Some_Phone")
+    precondition(renamed.first?.id == "adb-1-x (3)._adb-tls-connect._tcp" && renamed.first?.state == .online, "a name with a space")
+    precondition(WirelessEndpoint(kind: .connect, service: "adb-1-x (3)", host: "", port: 1).phone == "adb-1-x._adb-tls-connect._tcp")
     precondition(phones.map(\.state) == [.unauthorized, .online] && phones.map(\.wireless) == [false, true])
     precondition(phones[1].name == "Some Phone" && phones[1].phoneID == phones[1].id)
     phones[1].complete(with: ".\nx\n16\nnull\nMarket\n.")

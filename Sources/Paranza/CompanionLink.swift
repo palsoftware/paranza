@@ -45,6 +45,9 @@ final class CompanionLink: ObservableObject {
     private var services: [String: NWEndpoint] = [:] // by id of the phone
     private var talks: [String: Talk] = [:]
     private var retries: [String: Task<Void, Never>] = [:]
+    private var opened: Set<String> = [] // the phones seen in the window: only about these the user is told
+    private var told: [String: Bool] = [:] // by phoneID, whether the user knows it as connected
+    private var telling: [String: Task<Void, Never>] = [:]
 
     @MainActor private final class Talk {
         let connection: NWConnection
@@ -97,6 +100,8 @@ final class CompanionLink: ObservableObject {
 
     /// When adb has just reached the phone. Each time, because the app may have been removed meanwhile.
     func pair(_ phoneID: String, serial: String) {
+        opened.insert(phoneID)
+        tell(phoneID)
         guard states[phoneID] == nil else { return }
         let mac = store.mac
         DispatchQueue.global().async {
@@ -106,6 +111,19 @@ final class CompanionLink: ObservableObject {
                 let pair = Pair(phoneID: phoneID, answer: answer.text) else { return NSLog("The companion did not pair") }
             _ = try? Adb.ask(["-s", serial, "shell", Companion.startLink])
             DispatchQueue.main.async { self.add(pair) }
+        }
+    }
+
+    /// A link which comes back soon is not worth a word
+    private func tell(_ phoneID: String) {
+        guard opened.contains(phoneID) else { return }
+        let connected = states[phoneID] != nil
+        telling[phoneID]?.cancel()
+        telling[phoneID] = Task { [weak self] in
+            if !connected { try? await Task.sleep(for: .seconds(10)) }
+            guard !Task.isCancelled, let self, self.told[phoneID] != connected, Phones.shared.opened == phoneID else { return }
+            self.told[phoneID] = connected
+            Phones.shared.companion = .init(connected ? .success : .warning, connected ? "Companion connected" : "Companion disconnected", "")
         }
     }
 
@@ -176,7 +194,9 @@ final class CompanionLink: ObservableObject {
                 for line in Self.lines(&talk.received) {
                     guard let state = try? JSONDecoder().decode(State.self, from: line) else { continue }
                     talk.answered = true
+                    let isNew = self.states[pair.phoneID] == nil
                     if self.states[pair.phoneID] != state { self.states[pair.phoneID] = state }
+                    if isNew { self.tell(pair.phoneID) }
                     if !state.debugging, state.restarted, Phones.shared.misses(pair.phoneID) { self.send(["ask": "debugging"], talk) }
                 }
                 if ended || error != nil || talk.received.count > 4096 { self.lost(pair) } else { self.receive(pair, talk) }
@@ -202,7 +222,7 @@ final class CompanionLink: ObservableObject {
 
     private func lost(_ pair: Pair) {
         end(pair.id)
-        states[pair.phoneID] = nil
+        if states.removeValue(forKey: pair.phoneID) != nil { tell(pair.phoneID) }
         retries[pair.id]?.cancel()
         retries[pair.id] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))

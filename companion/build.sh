@@ -21,8 +21,10 @@ javac --release 11 -Xlint:-options -cp "$platform" -d "$build/classes" src/it/pa
 (cd "$build" && zip -q unaligned.apk classes.dex)
 "$tools/zipalign" 4 "$build/unaligned.apk" "$build/aligned.apk"
 
-# Android refuses an update signed with another key. Ours stays out of the repository, and apksigner asks its password.
+# Android refuses an update signed with another key. Ours stays out of the repository, and apksigner asks its password,
+# unless it is in the keychain: security add-generic-password -U -a "$USER" -s "Paranza Companion key" -w
 key="${PARANZA_KEY:-$HOME/.paranza/companion.keystore}"
+saved="Paranza Companion key"
 password=()
 if [ ! -f "$key" ]; then
     echo "WARNING: $key is missing. Signing with the debug key of this Mac: do not distribute this one." >&2
@@ -31,7 +33,15 @@ if [ ! -f "$key" ]; then
     [ -f "$key" ] || { mkdir -p "$HOME/.android"; keytool -genkeypair -keystore "$key" -storepass android \
         -alias androiddebugkey -keypass android -keyalg RSA -validity 10000 -dname "CN=Android Debug,O=Android,C=US"; }
 fi
-"$tools/apksigner" sign --ks "$key" ${password[@]+"${password[@]}"} --v4-signing-enabled false \
-    --out "$out" "$build/aligned.apk"
+sign() {
+    "$tools/apksigner" sign --ks "$key" ${password[@]+"${password[@]}"} --v4-signing-enabled false \
+        --out "$out" "$build/aligned.apk"
+}
+if [ ${#password[@]} = 0 ] && security find-generic-password -s "$saved" >/dev/null 2>&1; then
+    password=(--ks-pass stdin) # not an argument, which every program can read
+    security find-generic-password -s "$saved" -w | sign
+else
+    sign
+fi
 echo "Built $out, signed by:"
 "$tools/apksigner" verify --print-certs "$out" | grep -E 'DN|SHA-256' | head -2

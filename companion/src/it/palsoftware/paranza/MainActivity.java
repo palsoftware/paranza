@@ -7,18 +7,21 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.view.Gravity;
-import android.widget.Button;
+import android.view.View;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 
-/** Whether Paranza is there, and Wireless debugging by hand: opening this screen turns it on */
+/** What is on, and whether Paranza is there. After a restart, opening this screen turns Wireless debugging on. */
 public class MainActivity extends Activity {
+    private static final int ON = 1, OFF = 2;
     // Android may answer later: it asks about a new network, and turns it off again without a Wi-Fi
     private final ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
         @Override public void onChange(boolean self) { update(); }
     };
     private TextView status;
-    private Button button;
+    private RadioGroup choices;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -27,23 +30,27 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setGravity(Gravity.CENTER);
         page.setPadding(space, space, space, space);
+        choices = new RadioGroup(this);
+        for (int id = ON; id <= OFF; id++) {
+            RadioButton choice = new RadioButton(this);
+            choice.setId(id);
+            choice.setText(id == ON ? "On" : "Wireless Debugging Off");
+            choice.setTextSize(18);
+            choice.setMinHeight(2 * space);
+            choices.addView(choice);
+        }
+        choices.setOnCheckedChangeListener((view, id) -> choose(id));
         status = new TextView(this);
         status.setTextSize(20);
         status.setGravity(Gravity.CENTER);
-        status.setPadding(0, 0, 0, space);
-        button = new Button(this);
-        button.setOnClickListener(view -> {
-            if (Debugging.isOn(this)) Debugging.restart(getApplicationContext());
-            else Debugging.turnOn(getApplicationContext());
-            update();
-        });
-        page.addView(status);
-        page.addView(button, new LinearLayout.LayoutParams(
+        status.setPadding(0, space, 0, space);
+        page.addView(choices, new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        page.addView(status);
         setContentView(page);
         getContentResolver().registerContentObserver(Settings.Global.getUriFor(Debugging.SETTING), false, observer);
         Link.onChange = this::update;
-        if (!Debugging.isOn(this)) Debugging.turnOn(getApplicationContext());
+        if (Debugging.isOffSinceBoot(this)) Debugging.turnOn(getApplicationContext());
         update();
     }
 
@@ -53,15 +60,22 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    private int chosen() { return Debugging.isOn(this) || Debugging.isBusy() ? ON : OFF; }
+
+    private void choose(int id) {
+        if (id < ON || id == chosen()) return; // only shown, as when Android changed it
+        if (id == ON) Debugging.turnOn(getApplicationContext()); else Debugging.turnOff(getApplicationContext());
+        update();
+    }
+
     private void update() {
-        boolean on = Debugging.isOn(this), allowed = Debugging.isAllowed(this), busy = Debugging.isBusy();
+        boolean allowed = Debugging.isAllowed(this);
         String mac = Link.connectedTo;
-        button.setEnabled(allowed && !busy);
-        button.setText(on ? "Turn Off and On" : "Turn On");
-        status.setText(!allowed ? "Install this app from Paranza on your Mac."
-            : (mac == null ? "" : "Connected to Paranza on " + mac + ".\n\n")
-                + (busy ? "Turning on Wireless debugging…"
-                    : on ? "Wireless debugging is on." + (mac == null ? "\nIf Paranza does not find this phone, turn it off and on again." : "")
-                    : "Wireless debugging is off.\nConnect to your Wi-Fi, then turn it on."));
+        choices.setVisibility(allowed ? View.VISIBLE : View.GONE);
+        choices.check(chosen());
+        status.setText(!allowed ? "Connect this phone to Paranza on your Mac."
+            : chosen() == OFF ? "Paranza cannot open this phone over the Wi-Fi."
+            : Debugging.isBusy() ? "Turning on Wireless debugging…"
+            : mac == null ? "Ready for Paranza." : "Connected to Paranza on " + mac + ".");
     }
 }
