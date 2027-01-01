@@ -101,7 +101,10 @@ xcrun stapler staple "$out/Paranza.app" # fails if Apple refused it: xcrun notar
 spctl --assess --verbose "$out/Paranza.app"
 zip="$out/Paranza-$version.zip"
 rm -f "$zip"
-ditto -c -k --keepParent "$out/Paranza.app" "$zip"
+# Without the attributes of macOS: the Finder would leave those of the links as files inside Sparkle, which break its signature
+ditto -c -k --norsrc --noextattr --noacl --keepParent "$out/Paranza.app" "$zip"
+unzip -q "$zip" -d "$upload/check" # not ditto, which would hide them
+spctl --assess --verbose "$upload/check/Paranza.app"
 mkdir "$upload/feed" && cp "$zip" "$upload/feed/"
 .build/artifacts/sparkle/Sparkle/bin/generate_appcast --account paranza --download-url-prefix "$releases/download/v$version/" \
     -o "$out/appcast.xml" "$upload/feed"
