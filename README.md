@@ -264,7 +264,7 @@ and turn debugging off when you don't need it.
 
 Paranza is free, and complete for everybody. If you like it, you can [support it on Ko-fi](https://ko-fi.com/palsoftware).
 
-Paranza is open source, but not open to contributions: pull requests and issues are closed, and no support is promised.
+Paranza is open source, but not open to contributions: pull requests are closed. If something does not work, or you have an idea, [open an issue](https://github.com/palsoftware/paranza/issues): they are read, but no answer or support is promised.
 
 ## License
 
